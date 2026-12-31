@@ -93,7 +93,7 @@ Play comes first:
 
 **Stop if:** the static app and the Rust function will not deploy together in one project. Report the error. The fallback is two Vercel projects.
 
-### [ ] 2. Lock down quality checks
+### [x] 2. Lock down quality checks
 
 **Build:** CI runs format, lint, tests, and a WebAssembly build on every push. Add `cargo-deny` for vulnerable or yanked crates. Pin the toolchain in `rust-toolchain.toml`.
 
@@ -324,3 +324,6 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-30 | 1 | Add `vercel_runtime`, `tokio`, `serde_json` | The Rust function needs them |
 | 2026-12-30 | 1 | Add cargo-zigbuild and Zig (`ziglang` from PyPI) | Vercel's Rust builder needs them outside Vercel |
 | 2026-12-30 | 1 | Run CI installs through Socket Firewall | Owner's choice |
+| 2026-12-30 | 2 | Checks live in `ci.yml`, and `deploy.yml` calls it before deploying | Every push is checked once, and a failed check blocks the deploy |
+| 2026-12-30 | 2 | Yanked crates fail `cargo-deny`; unmaintained notices fail only for direct dependencies | Yanked only warns by default, and a transitive notice would block deploys with no fix available |
+| 2026-12-30 | 2 | `cargo-deny` checks advisories only | The plan asks for vulnerable and yanked crates, not licenses or bans |

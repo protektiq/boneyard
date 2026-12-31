@@ -34,6 +34,13 @@ cargo test --workspace
 
 Single test: `cargo test -p <package> <test_name>`.
 
+CI (`.github/workflows/ci.yml`) runs those three on every push, plus:
+
+```sh
+cargo build --locked --release --target wasm32-unknown-unknown -p web
+cargo deny check advisories                                    # settings in deny.toml
+```
+
 The Python reference solver runs today: `python3 docs/pips_solver.py` (`--show` also prints one solution per board).
 
 Build and run from the repository root:
@@ -45,9 +52,9 @@ CARGO_ZIGBUILD_ZIG_PATH="$(command -v python-zig)" vercel build --prod
 vercel deploy --prebuilt --prod                                # manual deploy
 ```
 
-Tools needed beyond the pinned toolchain (versions are in `.github/workflows/deploy.yml`): Trunk, wasm-bindgen-cli (must match `wasm-bindgen` in `Cargo.lock`), cargo-zigbuild, the `ziglang` package from PyPI, and the Vercel CLI.
+Tools needed beyond the pinned toolchain (versions are in `.github/workflows/`): Trunk, wasm-bindgen-cli (must match `wasm-bindgen` in `Cargo.lock`), cargo-zigbuild, the `ziglang` package from PyPI, cargo-deny, and the Vercel CLI.
 
-Pushing to `main` deploys through GitHub Actions. Do not run plain `vercel` or `vercel git connect`: Vercel's build servers have no Trunk. Some tests must also run under WebAssembly (seed determinism), and some are browser tests; record their commands here once they are set up.
+Pushing to `main` deploys through GitHub Actions once the CI checks pass. Do not run plain `vercel` or `vercel git connect`: Vercel's build servers have no Trunk. Some tests must also run under WebAssembly (seed determinism), and some are browser tests; record their commands here once they are set up.
 
 ## Project rules
 

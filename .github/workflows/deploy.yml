@@ -11,7 +11,11 @@ concurrency:
   group: deploy-production
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   deploy:
+    needs: checks
     runs-on: ubuntu-latest
     env:
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
@@ -37,11 +41,6 @@ jobs:
           echo "CARGO_ZIGBUILD_ZIG_PATH=$(command -v python-zig)" >> "$GITHUB_ENV"
       - name: Fetch dependencies
         run: sfw cargo fetch --locked
-      - name: Check
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test --workspace
       - name: Install the Vercel CLI
         run: sfw npm install --global vercel@69.12.0
       - name: Build and deploy

@@ -1,0 +1,7 @@
+# CI runs `cargo deny check advisories`. Known vulnerabilities always fail.
+
+[advisories]
+yanked = "deny"
+# Unmaintained notices fail only for crates the workspace names itself.
+# A transitive one is out of our hands and would block every deploy.
+unmaintained = "workspace"
