@@ -55,6 +55,31 @@ content/            world files: maps, boards, story text
 
 ---
 
+## Art direction
+
+An equal mix of seven styles. Each has its own job, so none takes over.
+
+| Style | Where it shows |
+| --- | --- |
+| Cybercore | Feedback and system states: thin HUD lines, monospace readouts for the timer and seed, a short glitch when a rule is met |
+| Scrapbook | Surfaces: paper layers, tape, stamps, rule tags as pasted labels |
+| Surrealism | World scenery and rewards: impossible scale, floating objects, eyes, moons, doorways |
+| Editorial design | Structure: a strict grid, large serif headlines, captions, story beats set like magazine spreads |
+| Maximalism | Density around the board: layered collage, clashing color, pattern in margins and on the map |
+| Wabi-sabi | Materials: bone and paper tones, asymmetry, visible repairs |
+| Conceptual sketch | Guidance: pencil construction lines, handwritten notes, drawn arrows for hints and drop targets |
+
+Play comes first:
+
+- Cells, pips, and rule tags stay crisp and high in contrast (WCAG 2.2 AA). Texture and decoration never sit on top of them.
+- Lines are clean: straight edges, even weights, and no jitter, torn outlines, or tilts. Cells stay on a true grid.
+- Boards fit at 360 px without sideways scrolling. Decoration shrinks or drops first.
+- Motion respects reduced-motion settings, and nothing flashes more than three times a second.
+- Fog never leaks a hidden rule through art, text, or labels.
+- All art is original.
+
+---
+
 ## Phase A: Foundation
 
 ### [ ] 1. Prove the stack on Vercel
@@ -133,7 +158,7 @@ The aim is to match the existing prototype, now in Rust.
 
 ### [ ] 9. Draw the board and tray
 
-**Build:** a Leptos page that draws a generated board, region colors, rule tags, and the tray. Raspberry table, ivory dominoes, no NYT styling.
+**Build:** a Leptos page that draws a generated board, region colors, rule tags, and the tray. Follow the art direction, with no NYT styling.
 
 **Done when:** boards of all three sizes fit at 360 px and 1,280 px wide without sideways scrolling.
 
@@ -293,3 +318,5 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-30 | Plan | Leptos with client-side rendering | Compiles to static files, which Vercel serves without a running server |
 | 2026-12-30 | Plan | Polling, not WebSockets | Vercel does not document WebSockets for its Rust runtime |
 | 2026-12-30 | Plan | Upstash Redis for rooms | Function instances do not share memory, and the free tier covers this group |
+| 2026-12-30 | Plan | Seven-style art direction replaces the raspberry and ivory look | Owner's choice |
+| 2026-12-30 | Plan | Clean lines everywhere, with no rough or tilted edges | Owner's feedback on the mockup |

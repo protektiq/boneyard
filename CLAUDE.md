@@ -1,0 +1,82 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Current state
+
+Boneyard is a domino logic puzzle for personal use (fewer than 10 players), written in Rust, hosted on Vercel at no cost. The repository is pre-code: there is no Cargo workspace yet, so the layout and commands below describe what `docs/BUILD_PLAN.md` specifies.
+
+`docs/Boneyard PRD.md` explains the why: requirements, targets and milestones. `docs/BUILD_PLAN.md` decides what to build and in what order, and is meant to be self-contained; report conflicts between them.
+
+Two pieces of working code in `docs/` are references for the Rust version:
+
+- `docs/Boneyard dominoes.html` is the JavaScript prototype (also published at https://claude.ai/artifact/9BANANJGp5mML1365tBhgq). The playable-game chunks aim to match its drag, rotate, keyboard and layout behavior. Do not port its generator, which is unseeded and allows ambiguous boards.
+- `docs/pips_solver.py` is a reference for the exact solver (chunk 5): it fills the most constrained cell first and drops regions that can no longer meet their rule.
+
+## Working from the build plan
+
+The plan has 28 ordered chunks, one per session, each ending with passing tests and a working game.
+
+- Build only the first unchecked chunk. Write the tests listed under its "Done when" first.
+- When every check passes, tick the chunk, add any decision to the decision log at the bottom of the plan, commit, and stop.
+- If a check cannot pass, or a chunk's "Stop if" condition occurs, stop and report it.
+- Chunk 1 asks for `CLAUDE.md` to be created with the project rules. They are already below, so extend this file.
+
+## Commands
+
+Required before every commit:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Single test: `cargo test -p <package> <test_name>`.
+
+The Python reference solver runs today: `python3 docs/pips_solver.py` (`--show` also prints one solution per board).
+
+The web app is built with Trunk. Deployment is from GitHub Actions on pushes to `main`, using `vercel build` then `vercel deploy --prebuilt`. Some tests must also run under WebAssembly (seed determinism), and some are browser tests; record their commands here once they are set up.
+
+## Project rules
+
+- **Rust everywhere.** The only JavaScript is what Trunk and wasm-bindgen generate. HTML and CSS are fine.
+- **One engine.** Every game rule lives in `crates/engine`. The web app and the server call it and never reimplement a rule.
+- **The engine is pure.** No clock, network, storage, or global random numbers. Callers pass in seeds and times.
+- **Same seed, same board, on every machine.** Browsers run 32-bit WebAssembly and servers run 64-bit, so never sample or hash a `usize`. Use `u32` or `u64`, use `ChaCha8Rng`, and never iterate a `HashMap` where order affects the result.
+- **No panics on player input.** Return a `Result`.
+- **Pin versions** and commit `Cargo.lock`. Use the newest stable release, not a release candidate. Ask before adding a dependency that is not named in the build plan.
+- **Original content only.** Do not use the Pips name, its art, or its boards, including in tests. Do not copy the boards in `docs/pips_solver.py` into Rust tests unless their origin is confirmed.
+
+## Architecture
+
+```text
+Cargo.toml          workspace, plus the package that holds the API functions
+api/                one Rust file per Vercel function
+crates/engine/      rules, solver, generator, mechanics (no I/O)
+crates/web/         Leptos app, client-side rendered, built with Trunk
+crates/tools/       command-line helpers, such as the board picker
+content/            world files: maps, boards, story text
+```
+
+One engine crate is compiled to WebAssembly for the browser and natively for the server. Four modes sit on it: adventure, roguelike run, co-op, and head-to-head. Adventure and runs need only browser storage and world files. Multiplayer alone uses the server: room functions with Upstash Redis order moves, keep time, and judge the winner, applying every move through the engine. Clients poll once a second rather than use WebSockets, because Vercel does not document WebSockets for Rust.
+
+The engine has two solvers with different jobs. The exact solver backtracks and counts value grids. The deduction solver uses only steps a person can explain; it decides which generated boards are accepted, sets their difficulty, and supplies the in-game hints.
+
+Store the generator version with every seed, or old seeds will produce different boards after an update. Mechanics (fog, linked regions, decoys) plug into the engine without mode-specific code.
+
+## Game rules
+
+- A board is a set of cells split into regions. A region has one rule or none.
+- Rules: exact sum, greater than, less than, all equal, all different.
+- A domino has two halves, each 0 to 6. It covers two cells that share an edge. Touching dominoes do not need to match.
+- The board is solved when every cell is covered and every rule holds. Any arrangement that does this counts.
+- One click turns a domino 90 degrees clockwise around its first half. If that does not fit, turn around the second half. If that does not fit, flip it end to end in place.
+
+## Art direction
+
+An equal mix of cybercore, scrapbook, surrealism, editorial design, maximalism, wabi-sabi, and conceptual sketch. It replaces the prototype's look. Read the "Art direction" section of `docs/BUILD_PLAN.md` before any visual work; playability and accessibility come before decoration.
+
+## Mode order
+
+Modes are built in order, each gated on playing the previous one: Catacombs adventure (fog is fun), roguelike (you start a third run unprompted), co-op (two people finish on separate networks), head-to-head (no disputed races).

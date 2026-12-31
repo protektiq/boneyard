@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Boneyard dominoes</title>
+<meta name="claude:search" content="Boneyard is a single-player domino logic puzzle. The player drags dominoes onto a board of coloured regions and clicks them to rotate clockwise until every region meets its rule, such as a sum or all-equal. It makes new boards in easy, medium and hard, on a raspberry table with ivory dominoes. A region placement or constraint puzzle game.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&family=Shrikhand&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#8c1d40;--deep:#5a0f28;--ink:#fff6e6;--sun:#ffd34d;--night:#2a0a15}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Rubik,system-ui,sans-serif;overflow-x:clip}
+main{max-width:860px;margin:auto;padding:20px 16px 40px}
+button{font:500 16px Rubik,system-ui,sans-serif;min-height:44px;padding:0 16px;border:0;border-radius:10px;background:var(--deep);color:var(--ink);cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true],.go{background:var(--sun);color:var(--night)}
+:focus-visible{outline:3px solid #fff;outline-offset:3px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body><main>
+<style>
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px}
+h1{font:400 36px/1.05 Shrikhand,Georgia,serif;margin:0;flex:1}
+#time{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+#bar{justify-content:space-between;margin-top:14px}
+@media (max-width:430px){#bar button{padding:0 11px}}
+#msg{min-height:3em;margin:14px 0 4px;text-align:center;font-weight:500}
+#table{position:relative;user-select:none;-webkit-user-select:none}
+#tray{position:absolute;left:0;right:0;background:var(--deep);border-radius:18px}
+.cell{position:absolute}.cell.on{box-shadow:inset 0 0 0 4px #fff}
+.tag{position:absolute;z-index:6;transform:translate(-50%,-50%);min-width:28px;height:26px;padding:0 6px;border-radius:13px;background:var(--night);color:#fff;font-weight:700;font-size:14px;line-height:26px;text-align:center;pointer-events:none}
+.tag.ok{background:#fff;color:var(--night)}.tag.bad{background:#e3123f;box-shadow:0 0 0 2px #fff}
+.dom{position:absolute;left:0;top:0;z-index:3;padding:0;min-height:0;display:flex;background:none;border-radius:20%/40%;touch-action:none;cursor:grab;transition:transform .2s ease-out}
+.dom::after{content:"";position:absolute;inset:-6px}
+.dom svg{width:100%;height:100%;display:block;overflow:visible;pointer-events:none}
+.dom.drag{z-index:9;cursor:grabbing;transition:none;filter:drop-shadow(0 8px 6px #0007)}
+</style>
+<header><h1>Boneyard</h1><span id="time" role="timer" aria-label="Elapsed time">0:00</span></header>
+<div id="bar" class="row"><div class="row" id="levels" role="group" aria-label="Difficulty"></div>
+<div class="row"><button id="undo">Undo</button><button id="reset">Reset</button><button id="solve">Solve</button><button id="new" class="go">New board</button></div></div>
+<p id="msg" role="status"></p>
+<div id="table"><div id="tray"></div></div>
+<style>
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 18px;margin:22px 0 14px}
+dl div{display:flex;gap:10px;align-items:center}dt{font-weight:700;font-size:18px;min-width:32px;color:var(--sun)}dd{margin:0}
+.keys{margin:0;font-size:14px}
+</style>
+<dl><div><dt>7</dt><dd>Pips add up to 7</dd></div><div><dt>&gt;7</dt><dd>Add up to more than 7</dd></div><div><dt>&lt;7</dt><dd>Add up to less than 7</dd></div><div><dt>=</dt><dd>Every half matches</dd></div><div><dt>≠</dt><dd>Every half differs</dd></div></dl>
+<p class="keys">Keyboard: Tab to a domino, Enter to turn it, arrow keys to place or move it, Delete to send it back.</p>
+</main>
+<script>{
+const $=i=>document.getElementById(i), DIR=[[0,1],[1,0],[0,-1],[-1,0]], mod=a=>((a/90)%4+4)%4;
+const LEVELS={easy:[5,4,4],medium:[8,5,5],hard:[14,6,7]}; // dominoes, max rows, max columns
+const PAL=['#f4b942','#7cc7dd','#f58d78','#c9a8ec','#a6d6a0','#f7a8cb','#e8d2a8'];
+const pick=a=>a[Math.random()*a.length|0], shuffle=a=>{for(let i=a.length;i>1;){const j=Math.random()*i--|0;[a[i],a[j]]=[a[j],a[i]]}return a};
+const table=$('table'), HELP='Drag a domino onto the board. Click it to turn it clockwise.';
+let P, D=[], hist=[], secs=0, going=false, won=false, shown=false, G={};
+
+// ---------- Rules ----------
+function test(op,n,v){
+  const s=v.reduce((a,b)=>a+b,0), u=new Set(v).size;
+  return op==='='?u===1:op==='≠'?u===v.length:op==='<'?s<n:op==='>'?s>n:s===n;
+}
+
+// ---------- Generator: tile a shape, then derive rules from the tiling ----------
+function generate(level){
+  const [count,R,C]=LEVELS[level];
+  for(;;){
+    const val={}, sol=[], key=(r,c)=>r+','+c, free=(r,c)=>r>=0&&c>=0&&r<R&&c<C&&!(key(r,c) in val);
+    const near=(r,c)=>DIR.map(([y,x])=>key(r+y,c+x)).filter(k=>k in val);
+    const all=[];for(let a=0;a<7;a++)for(let b=a;b<7;b++)all.push([a,b]);shuffle(all);
+    while(sol.length<count){
+      const spots=[];
+      for(let r=0;r<R;r++)for(let c=0;c<C;c++)for(const [y,x] of DIR)
+        if(free(r,c)&&free(r+y,c+x)&&(!sol.length||near(r,c).length||near(r+y,c+x).length))spots.push([r,c,r+y,c+x]);
+      if(!spots.length)break;
+      const [r,c,r2,c2]=pick(spots);
+      // Of a few dominoes, prefer the one that matches its neighbours, so "=" regions appear.
+      const score=([a,b])=>near(r,c).filter(k=>val[k]===a).length+near(r2,c2).filter(k=>val[k]===b).length;
+      const best=all.slice(0,6).flatMap(d=>[d,[d[1],d[0]]]).sort((p,q)=>score(q)-score(p))[0];
+      all.splice(all.findIndex(d=>d[0]===Math.min(...best)&&d[1]===Math.max(...best)),1);
+      val[key(r,c)]=best[0];val[key(r2,c2)]=best[1];sol.push([...best,r,c,r2,c2]);
+    }
+    if(sol.length<count)continue;
+    const reg={}, rules=[], keys=shuffle(Object.keys(val));
+    const grow=(k,max,ok)=>{const g=[k];for(let i=0;i<g.length;i++)for(const n of shuffle(near(...g[i].split(',').map(Number))))
+      if(g.length<max&&!(n in reg)&&!g.includes(n)&&ok(n))g.push(n);return g};
+    const claim=(g,op,n)=>{g.forEach(k=>reg[k]=rules.length);rules.push({op,n})};
+    for(const k of keys)if(!(k in reg)&&Math.random()<.4){const g=grow(k,5,n=>val[n]===val[k]);if(g.length>1)claim(g,'=')}
+    for(const k of keys)if(!(k in reg)){
+      const g=grow(k,1+(Math.random()*3|0),()=>true), v=g.map(n=>val[n]), s=v.reduce((a,b)=>a+b,0), x=Math.random();
+      if(g.length===1&&x<.3)claim(g,null);
+      else if(g.length>2&&new Set(v).size===g.length&&x<.5)claim(g,'≠');
+      else if(x>.8&&s>1)claim(g,'>',s-1);
+      else if(x>.62&&s<g.length*6)claim(g,'<',s+1);
+      else claim(g,'',s);
+    }
+    // Trim the shape to its bounding box and colour neighbouring regions differently.
+    const rc=Object.keys(val).map(k=>k.split(',').map(Number)), r0=Math.min(...rc.map(p=>p[0])), c0=Math.min(...rc.map(p=>p[1]));
+    rules.forEach((u,i)=>{const used=new Set();for(const k in reg)if(reg[k]===i)for(const n of near(...k.split(',').map(Number)))if(reg[n]<i)used.add(rules[reg[n]].col);
+      u.col=PAL.map((_,j)=>(j+i)%PAL.length).find(j=>!used.has(j))??0});
+    const cells={};for(const k in reg){const [r,c]=k.split(',').map(Number);cells[key(r-r0,c-c0)]=reg[k]}
+    return {level,rules,cells,rows:Math.max(...rc.map(p=>p[0]))-r0+1,cols:Math.max(...rc.map(p=>p[1]))-c0+1,
+      sol:sol.map(([a,b,r,c,r2,c2])=>[a,b,r-r0,c-c0,r2-r0,c2-c0]),
+      doms:shuffle(sol.map(([a,b])=>a<b?[a,b]:[b,a]))};
+  }
+}
+
+// ---------- Placement ----------
+const spots=(at,ang)=>{const [y,x]=DIR[mod(ang)];return [at,[at[0]+y,at[1]+x]]};
+const taken=me=>{const t={};D.forEach(d=>{if(d!==me&&d.at)spots(d.at,d.ang).forEach((p,i)=>t[p]=i?d.b:d.a)});return t};
+const fits=(d,at,ang)=>{const t=taken(d);return spots(at,ang).every(p=>p in P.cells&&!(p in t))};
+function save(){hist.push(D.map(d=>[d.at,d.ang]));going=true}
+// One click: the next clockwise position that fits. The first half stays put when it can;
+// otherwise the second half is the pivot. In a tight slot the domino flips end to end in place.
+function rotate(d){
+  if(won)return;
+  save();
+  if(!d.at){d.ang+=90;return update()}
+  const [a,b]=spots(d.at,d.ang);
+  for(const turn of [90,180]){
+    const ang=d.ang+turn, [y,x]=DIR[mod(ang)];
+    const tries=turn===180?[b]:[a,[b[0]-y,b[1]-x]];
+    const at=tries.find(p=>fits(d,p,ang));
+    if(at){d.at=at;d.ang=ang;break}
+  }
+  update();
+}
+
+// ---------- Layout ----------
+function xy(d){
+  if(!d.at){const i=D.indexOf(d);return [G.tx+(i%G.per+.5)*G.slot,G.ty+((i/G.per|0)+.5)*G.slot,G.ts/G.s]}
+  const [a,b]=spots(d.at,d.ang);return [G.ox+(a[1]+b[1]+1)/2*G.s,(a[0]+b[0]+1)/2*G.s+G.oy,1];
+}
+const put=(d,x,y,k)=>d.el.style.transform=`translate(${x-G.s}px,${y-G.s/2}px) rotate(${d.ang}deg) scale(${k})`;
+function layout(){
+  const W=table.clientWidth, s=Math.min(62,Math.floor((W-24)/P.cols)), ts=W<500?26:34, slot=ts*2+10;
+  const per=Math.min(D.length,Math.floor((W-16)/slot)), oy=12, ty=oy+P.rows*s+40;
+  G={s,ts,slot,per,oy,ty,ox:(W-P.cols*s)/2,tx:(W-per*slot)/2};
+  const th=Math.ceil(D.length/per)*slot;
+  $('tray').style.cssText=`top:${ty-8}px;height:${th+16}px`;table.style.height=ty+th+8+'px';
+  table.querySelectorAll('.cell,.tag').forEach(e=>e.remove());
+  const last={};
+  for(const k in P.cells){
+    const [r,c]=k.split(',').map(Number), g=P.cells[k], u=P.rules[g], e=document.createElement('div');
+    const same=([y,x])=>P.cells[[r+y,c+x]]===g, [rt,dn,lf,up]=DIR.map(same), q=2;
+    e.className='cell';e.dataset.k=k;
+    const L=lf?0:q,T=up?0:q,w=s-L-(rt?0:q),h=s-T-(dn?0:q),z=(a,b)=>a||b?'0':'10px';
+    e.style.cssText=`left:${G.ox+c*s+L}px;top:${oy+r*s+T}px;width:${w}px;height:${h}px;border-radius:${z(lf,up)} ${z(up,rt)} ${z(rt,dn)} ${z(dn,lf)};background:${u.op===null?'#b9808f':PAL[u.col]}`;
+    table.append(e);
+    if(!last[g]||r>last[g][0]||(r===last[g][0]&&c>last[g][1]))last[g]=[r,c];
+  }
+  P.rules.forEach((u,i)=>{if(u.op===null)return;const [r,c]=last[i],t=document.createElement('div');
+    t.className='tag';t.dataset.g=i;t.textContent=u.op+(u.n??'');t.style.left=G.ox+(c+1)*s-2+'px';t.style.top=oy+(r+1)*s-1+'px';table.append(t)});
+  D.forEach(d=>{d.el.style.width=2*s+'px';d.el.style.height=s+'px'});
+  update();
+}
+function update(){
+  const t=taken(), groups=P.rules.map(()=>[]);let bad=0,ok=0;
+  for(const k in P.cells)groups[P.cells[k]].push(t[k]);
+  P.rules.forEach((u,i)=>{if(u.op===null){ok+=!groups[i].includes(undefined);return}
+    const full=!groups[i].includes(undefined), good=full&&test(u.op,u.n,groups[i]), e=table.querySelector(`[data-g="${i}"]`);
+    e.classList.toggle('ok',good);e.classList.toggle('bad',full&&!good);ok+=good;bad+=full&&!good});
+  D.forEach(d=>{put(d,...xy(d));d.el.setAttribute('aria-label',`Domino ${d.a} and ${d.b}, ${d.at?`row ${d.at[0]+1}, column ${d.at[1]+1}, second half ${['right','below','left','above'][mod(d.ang)]}`:'in the tray'}`)});
+  won=ok===P.rules.length;if(won)going=false;
+  $('undo').disabled=won&&!shown||!hist.length;$('solve').disabled=won;$('reset').disabled=!D.some(d=>d.at);
+  $('msg').textContent=won&&shown?'Here is one solution. Undo takes you back to your own board.':won?`Solved in ${clock()}. Every region checks out.`:D.every(d=>d.at)?`Board full, but ${bad} ${bad===1?'region is':'regions are'} off. Check the red tags.`:HELP;
+  document.querySelectorAll('#levels button').forEach(b=>b.setAttribute('aria-pressed',b.id===P.level));
+  try{localStorage.setItem('boneyard',JSON.stringify(state()))}catch{}
+}
+
+// ---------- Dominoes and dragging ----------
+const PIPS=[[],[4],[0,8],[0,4,8],[0,2,6,8],[0,2,4,6,8],[0,2,3,5,6,8]];
+const pips=(n,x)=>PIPS[n].map(i=>`<circle cx="${x+14+(i%3)*10}" cy="${15+(i/3|0)*10}" r="4.2"/>`).join('');
+function make(a,b){
+  const el=document.createElement('button'), d={a,b,at:null,ang:0,el};
+  el.className='dom';
+  el.innerHTML=`<svg viewBox="0 0 100 50" aria-hidden="true"><rect x="5" y="6" width="90" height="40" rx="8" fill="#c9b48c"/><rect x="5" y="4" width="90" height="39" rx="8" fill="#fffaf0"/><path d="M50 9v30" stroke="#c9b48c" stroke-width="2"/><g fill="#2a0a15" transform="translate(0 -1.5)">${pips(a,1)}${pips(b,49)}</g></svg>`;
+  let g=null;
+  const aim=(x,y)=>{ // nearest legal position within three quarters of a cell
+    let best=null,m=.75;const [dy,dx]=DIR[mod(d.ang)];
+    for(const k in P.cells){const at=k.split(',').map(Number);if(!fits(d,at,d.ang))continue;
+      const q=Math.hypot((x-G.ox)/G.s-(at[1]+.5+dx/2),(y-G.oy)/G.s-(at[0]+.5+dy/2));if(q<m){m=q;best=at}}
+    return best};
+  const light=at=>{const on=at?spots(at,d.ang).map(String):[];table.querySelectorAll('.cell').forEach(c=>c.classList.toggle('on',on.includes(c.dataset.k)))};
+  el.onpointerdown=e=>{if(won||e.button||g)return;const [x,y,k]=xy(d),b=table.getBoundingClientRect();
+    g={id:e.pointerId,sx:e.clientX,sy:e.clientY,ox:(x-(e.clientX-b.left))/k,oy:(y-(e.clientY-b.top))/k,moved:false};el.setPointerCapture(e.pointerId)};
+  el.onpointermove=e=>{if(!g||e.pointerId!==g.id)return;
+    if(!g.moved&&Math.hypot(e.clientX-g.sx,e.clientY-g.sy)<6)return;
+    g.moved=true;el.classList.add('drag');const b=table.getBoundingClientRect();
+    g.x=e.clientX-b.left+g.ox;g.y=e.clientY-b.top+g.oy;put(d,g.x,g.y,1.05);light(g.at=aim(g.x,g.y))};
+  const end=drop=>e=>{if(!g||e.pointerId!==g.id)return;const q=g;g=null;el.classList.remove('drag');light(null);
+    if(!q.moved){if(drop)rotate(d);return}
+    if(drop){
+      const off=q.y>G.oy+P.rows*G.s||q.x<G.ox-G.s/2||q.x>G.ox+(P.cols+.5)*G.s||q.y<-G.s/2;
+      if(q.at&&String(q.at)!==String(d.at)){save();d.at=q.at}else if(!q.at&&off&&d.at){save();d.at=null}
+    }
+    update()};
+  el.onpointerup=end(true);el.onpointercancel=end(false);
+  el.onclick=e=>{if(e.detail===0)rotate(d)}; // keyboard and assistive tech only; pointers use pointerup
+  el.onkeydown=e=>{
+    if(won)return;
+    const i=['ArrowRight','ArrowDown','ArrowLeft','ArrowUp'].indexOf(e.key);
+    if((e.key==='Delete'||e.key==='Backspace')&&d.at){e.preventDefault();save();d.at=null;update()}
+    if(i<0)return;e.preventDefault();
+    const c=Object.keys(P.cells).map(k=>k.split(',').map(Number)).filter(at=>fits(d,at,d.ang)&&String(at)!==String(d.at));
+    const [y,x]=DIR[i], along=p=>(p[0]-d.at[0])*y+(p[1]-d.at[1])*x, side=p=>Math.abs((p[0]-d.at[0])*x)+Math.abs((p[1]-d.at[1])*y);
+    const at=d.at?c.filter(p=>along(p)>0).sort((p,q)=>along(p)+2*side(p)-along(q)-2*side(q))[0]:c.sort((p,q)=>p[0]-q[0]||p[1]-q[1])[0];
+    if(at){save();d.at=at;update()}
+  };
+  table.append(el);return d;
+}
+
+// ---------- Game state ----------
+const clock=()=>(secs/60|0)+':'+String(secs%60).padStart(2,'0');
+const state=()=>({P,pos:D.map(d=>[d.at,d.ang]),hist,secs,going,shown});
+function load(s){
+  D.forEach(d=>d.el.remove());P=s.P;D=P.doms.map(([a,b])=>make(a,b));
+  s.pos?.forEach(([at,ang],i)=>Object.assign(D[i],{at,ang}));
+  hist=s.hist||[];secs=s.secs||0;going=!!s.going;won=false;shown=!!s.shown;$('time').textContent=clock();layout();
+}
+const fresh=level=>load({P:generate(level)});
+$('levels').innerHTML=Object.keys(LEVELS).map(l=>`<button id="${l}">${l[0].toUpperCase()+l.slice(1)}</button>`).join('');
+$('levels').onclick=e=>{const l=e.target.id;if(LEVELS[l])fresh(l)};
+$('new').onclick=()=>fresh(P.level);
+// Places every domino where the generator had it. One undo brings the player's own board back.
+$('solve').onclick=()=>{
+  if(won)return;
+  save();shown=true;
+  for(const [a,b,r,c,r2,c2] of P.sol){
+    const d=D.find(d=>d.a===Math.min(a,b)&&d.b===Math.max(a,b)), first=d.a===a;
+    d.at=first?[r,c]:[r2,c2];
+    d.ang=90*DIR.findIndex(([y,x])=>first?y===r2-r&&x===c2-c:y===r-r2&&x===c-c2);
+  }
+  update();
+};
+$('undo').onclick=()=>{const h=hist.pop();if(h){if(shown){shown=false;going=true}h.forEach(([at,ang],i)=>Object.assign(D[i],{at,ang}));update()}};
+$('reset').onclick=()=>{if(won){secs=0;$('time').textContent=clock();hist=[]}else save();won=shown=false;D.forEach(d=>d.at=null);update()};
+setInterval(()=>{if(going&&!document.hidden){secs++;$('time').textContent=clock()}},1000);
+const start=d=>{
+  let s=d?.P?d:null;
+  if(!s)try{s=JSON.parse(localStorage.getItem('boneyard'))}catch{}
+  try{s?.P?load(s):fresh('easy')}catch{fresh('easy')}
+  let w=table.clientWidth;const ro=new ResizeObserver(()=>{if(table.clientWidth!==w){w=table.clientWidth;layout()}});ro.observe(table);
+};
+const hot=window.claude?.hot;hot?.snapshot?.(state);
+hot?.ready?hot.ready(start):start(hot?.data??{});
+}</script></body></html>
