@@ -82,7 +82,7 @@ Play comes first:
 
 ## Phase A: Foundation
 
-### [ ] 1. Prove the stack on Vercel
+### [x] 1. Prove the stack on Vercel
 
 **Build:** the workspace and layout above, and `CLAUDE.md`. `engine` exposes a `version()` function. The web app shows it through WebAssembly. `api/health.rs` returns it as JSON. A GitHub Actions workflow builds everything on Linux and deploys with `vercel build` and `vercel deploy --prebuilt`.
 
