@@ -6,7 +6,7 @@ Boneyard is a domino logic puzzle for personal use, with fewer than 10 players. 
 
 ## How to run it
 
-1. Create an empty private GitHub repo and put this file in the root.
+1. Create an empty public GitHub repo and put this file in the root.
 2. Open Claude Code in the repo and paste the prompt below.
 3. Review the result, play it if there is something to play, then start a **new session** and paste the same prompt.
 
@@ -327,3 +327,4 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-30 | 2 | Checks live in `ci.yml`, and `deploy.yml` calls it before deploying | Every push is checked once, and a failed check blocks the deploy |
 | 2026-12-30 | 2 | Yanked crates fail `cargo-deny`; unmaintained notices fail only for direct dependencies | Yanked only warns by default, and a transitive notice would block deploys with no fix available |
 | 2026-12-30 | 2 | `cargo-deny` checks advisories only | The plan asks for vulnerable and yanked crates, not licenses or bans |
+| 2026-12-30 | Plan | The GitHub repo is public | Owner's choice |
