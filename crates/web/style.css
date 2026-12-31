@@ -238,6 +238,8 @@ button[aria-pressed="true"] {
 /* A rule, on a pasted label in its region's color. */
 .tag {
   position: absolute;
+  z-index: 2;
+  pointer-events: none;
   left: calc(var(--cell) * var(--x));
   top: calc(var(--cell) * var(--y));
   min-width: 30px;
@@ -250,6 +252,14 @@ button[aria-pressed="true"] {
   font: 700 14px/20px var(--mono);
   text-align: center;
   white-space: nowrap;
+}
+
+/* Narrow screens have small cells, so shorter tags keep clear of the pips. */
+@media (max-width: 599px) {
+  .tag {
+    height: 18px;
+    line-height: 14px;
+  }
 }
 
 .tray {
@@ -270,23 +280,110 @@ button[aria-pressed="true"] {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 12px;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.domino {
+/* A domino's button is only as big as the domino: two cells by one on the
+   board, and a square slot in the tray that holds it either way up. */
+.bone {
+  position: relative;
   display: block;
-  width: 72px;
-  height: 36px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: grab;
+  touch-action: none;
+}
+
+.board .bone {
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--cell) * var(--col));
+  top: calc(var(--cell) * var(--row));
+  width: calc(var(--cell) * 2);
+  height: var(--cell);
+}
+
+.board .bone.upright {
+  width: var(--cell);
+  height: calc(var(--cell) * 2);
+}
+
+.bone.held {
+  opacity: 0.3;
+}
+
+.domino {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: block;
+  width: var(--long);
+  height: calc(var(--long) / 2);
+  transform: translate(-50%, -50%) rotate(var(--turn));
+  pointer-events: none;
+}
+
+/* Inset, so the region's color still shows around it. */
+.board .domino,
+.ghost .domino {
+  --long: calc(var(--cell) * 2 - 6px);
+}
+
+.tray li {
+  --long: 56px;
+  width: 62px;
+  height: 62px;
 }
 
 @media (min-width: 600px) {
-  .domino {
-    width: 88px;
-    height: 44px;
+  .tray li {
+    --long: 80px;
+    width: 86px;
+    height: 86px;
   }
+}
+
+/* The domino in hand, following the pointer. */
+.ghost {
+  position: fixed;
+  z-index: 10;
+  pointer-events: none;
+  filter: drop-shadow(0 8px 6px #17131f66);
+}
+
+/* Where it would land: a pencilled outline. */
+.cell.landing {
+  fill: var(--acid);
+  stroke: var(--ink);
+  stroke-width: 3;
+  stroke-dasharray: 6 4;
+}
+
+.table {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.help {
+  margin: 20px 8px 0;
+  color: var(--soft);
+  font: italic 15px var(--serif);
+}
+
+/* Read aloud, not shown. */
+.said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .domino rect {

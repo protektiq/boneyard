@@ -162,7 +162,7 @@ The aim is to match the existing prototype, now in Rust.
 
 **Done when:** boards of all three sizes fit at 360 px and 1,280 px wide without sideways scrolling.
 
-### [ ] 10. Drag, rotate, and keyboard
+### [x] 10. Drag, rotate, and keyboard
 
 **Build:** drag with mouse or touch, with the landing cells highlighted. A click turns the domino. An illegal drop returns it, and a drop off the board sends it to the tray. Tab, Enter, arrow keys, and Delete do the same by keyboard.
 
@@ -358,3 +358,8 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 9 | Three size buttons deal a new board; the page draws the seed from `Math.random` | All three sizes can be seen; saving and the worker stay in chunk 12 |
 | 2026-12-31 | 9 | The board is an SVG with rule tags as HTML labels on top | Region outlines stay even at any size, and tags keep a fixed, readable text size |
 | 2026-12-31 | 9 | System fonts only | No font download or outside service |
+| 2026-12-31 | 10 | The web crate tries each position on a copy of the engine's `Game` to see what fits | The rule for a legal move stays in one place |
+| 2026-12-31 | 10 | Drag, click, drop, and arrow keys behave as in the prototype; Tab goes through the dominoes on the board first, then the tray | Each domino's button is on the board or in its own tray slot, so CSS places both without measuring |
+| 2026-12-31 | 10 | Browser tests send their own pointer and key events; Tab and Enter's default actions are imitated | A page cannot send trusted input to itself; real mouse, touch, and keys were also checked once through ChromeDriver |
+| 2026-12-31 | 10 | Read `getBoundingClientRect` through `js_sys` | Avoids a direct `web-sys` dependency |
+| 2026-12-31 | 10 | Pips on a domino sit closer together, and rule tags are shorter below 600 px | Keeps tags off the pips on small cells |

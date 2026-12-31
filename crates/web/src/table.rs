@@ -1,0 +1,504 @@
+//! The board and tray, and moving dominoes between them by pointer or key.
+
+use engine::{Cell, Direction, Domino, Game, MoveError, Puzzle};
+use leptos::ev::{KeyboardEvent, MouseEvent, PointerEvent};
+use leptos::prelude::*;
+use leptos::wasm_bindgen::JsCast;
+use leptos::web_sys::js_sys::{Function, Reflect};
+use leptos::web_sys::{Element, HtmlElement};
+
+use crate::draw;
+use crate::play::{aim, arrow_target, covered};
+
+/// How far, in pixels, a pointer travels before a press becomes a drag.
+const SLOP: f64 = 6.0;
+
+/// Where an element is on screen, in pixels.
+#[derive(Clone, Copy)]
+struct Bounds {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+}
+
+/// Leptos does not turn on the `web-sys` type for this, so it is read by name.
+fn bounds(element: &Element) -> Option<Bounds> {
+    let method = Reflect::get(element, &"getBoundingClientRect".into()).ok()?;
+    let rect = method.dyn_into::<Function>().ok()?.call0(element).ok()?;
+    let read = |name: &str| Reflect::get(&rect, &name.into()).ok()?.as_f64();
+    Some(Bounds {
+        left: read("left")?,
+        top: read("top")?,
+        width: read("width")?,
+        height: read("height")?,
+    })
+}
+
+/// A domino being held by a pointer.
+#[derive(Clone, Copy)]
+struct Drag {
+    index: usize,
+    pointer: i32,
+    start: (f64, f64),
+    now: (f64, f64),
+    /// From the pointer to the domino's middle, in cells.
+    hold: (f64, f64),
+    /// The width of a board cell in pixels.
+    cell: f64,
+    moved: bool,
+    target: Option<Cell>,
+    /// Whether the domino is over the board at all.
+    over: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Table {
+    game: RwSignal<Game>,
+    drag: RwSignal<Option<Drag>>,
+    said: RwSignal<String>,
+    root: NodeRef<leptos::html::Div>,
+    board: NodeRef<leptos::html::Div>,
+    cols: u16,
+    rows: u16,
+}
+
+impl Table {
+    fn button(self, index: usize) -> Option<HtmlElement> {
+        let selector = format!("button[data-domino='{index}']");
+        let found = self.root.get_untracked()?.query_selector(&selector);
+        found.ok()??.dyn_into().ok()
+    }
+
+    /// Makes a move, if the engine allows it. A domino that changes between
+    /// tray and board gets a new button, so focus is put back on it.
+    fn act(self, index: usize, step: impl FnOnce(&mut Game) -> Result<(), MoveError>) {
+        let mut next = self.game.get_untracked();
+        if step(&mut next).is_err() || next == self.game.get_untracked() {
+            return;
+        }
+        self.said.set(label(&next, index));
+        self.game.set(next);
+        leptos::task::spawn_local(async move {
+            leptos::task::tick().await;
+            if let Some(button) = self.button(index) {
+                // Failing to focus is harmless.
+                let _ = button.focus();
+            }
+        });
+    }
+
+    /// The pointer's effect on a held domino.
+    fn follow(self, mut held: Drag, now: (f64, f64)) -> Drag {
+        held.now = now;
+        held.moved |= (now.0 - held.start.0).hypot(now.1 - held.start.1) >= SLOP;
+        let Some(board) = self.board.get_untracked() else {
+            return held;
+        };
+        let Some(rect) = bounds(&board) else {
+            return held;
+        };
+        let x = (now.0 - rect.left) / held.cell + held.hold.0;
+        let y = (now.1 - rect.top) / held.cell + held.hold.1;
+        held.target = self.game.with_untracked(|game| aim(game, held.index, x, y));
+        held.over = (-0.5..=f64::from(self.cols) + 0.5).contains(&x)
+            && (-0.5..=f64::from(self.rows) + 0.5).contains(&y);
+        held
+    }
+
+    fn press(self, index: usize, event: PointerEvent) {
+        if event.button() != 0 || self.drag.get_untracked().is_some() {
+            return;
+        }
+        let Some(button) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
+            return;
+        };
+        let Some(board) = self.board.get_untracked() else {
+            return;
+        };
+        let (Some(board), Some(rect)) = (bounds(&board), bounds(&button)) else {
+            return;
+        };
+        let cell = board.width / f64::from(self.cols);
+        // A domino in the tray is drawn smaller than one on the board.
+        let own = rect.width.max(rect.height) / 2.0;
+        let placed = self
+            .game
+            .with_untracked(|game| game.placement(index).is_some());
+        let scale = if placed { cell } else { own };
+        let now = (f64::from(event.client_x()), f64::from(event.client_y()));
+        // Without capture, a fast pointer can leave the domino behind.
+        let _ = button.set_pointer_capture(event.pointer_id());
+        self.drag.set(Some(Drag {
+            index,
+            pointer: event.pointer_id(),
+            start: now,
+            now,
+            hold: (
+                (rect.left + rect.width / 2.0 - now.0) / scale,
+                (rect.top + rect.height / 2.0 - now.1) / scale,
+            ),
+            cell,
+            moved: false,
+            target: None,
+            over: false,
+        }));
+    }
+
+    fn held_by(self, event: &PointerEvent) -> Option<Drag> {
+        let held = self.drag.get_untracked()?;
+        (held.pointer == event.pointer_id()).then_some(held)
+    }
+
+    fn pointer_move(self, event: PointerEvent) {
+        if let Some(held) = self.held_by(&event) {
+            let now = (f64::from(event.client_x()), f64::from(event.client_y()));
+            self.drag.set(Some(self.follow(held, now)));
+        }
+    }
+
+    /// Lets go: a click turns the domino, a drop on a free position moves it,
+    /// a drop off the board sends it to the tray, and any other drop leaves it.
+    fn release(self, event: PointerEvent) {
+        let Some(held) = self.held_by(&event) else {
+            return;
+        };
+        let now = (f64::from(event.client_x()), f64::from(event.client_y()));
+        let held = self.follow(held, now);
+        self.drag.set(None);
+        let index = held.index;
+        if !held.moved {
+            self.act(index, |game| game.rotate(index));
+        } else if let Some(at) = held.target {
+            self.act(index, |game| game.place(index, at));
+        } else if !held.over {
+            self.act(index, |game| game.remove(index));
+        }
+    }
+
+    fn cancel(self, event: PointerEvent) {
+        if self.held_by(&event).is_some() {
+            self.drag.set(None);
+        }
+    }
+
+    /// Enter and Space arrive as clicks with no count. Pointer clicks have one,
+    /// and are handled when the pointer lifts.
+    fn click(self, index: usize, event: MouseEvent) {
+        if event.detail() == 0 && self.drag.get_untracked().is_none() {
+            self.act(index, |game| game.rotate(index));
+        }
+    }
+
+    fn key(self, index: usize, event: KeyboardEvent) {
+        let way = match event.key().as_str() {
+            "ArrowRight" => Some(Direction::Right),
+            "ArrowDown" => Some(Direction::Down),
+            "ArrowLeft" => Some(Direction::Left),
+            "ArrowUp" => Some(Direction::Up),
+            "Delete" | "Backspace" => None,
+            _ => return,
+        };
+        event.prevent_default();
+        // A move now would take the button from under the pointer.
+        if self.drag.get_untracked().is_some() {
+            return;
+        }
+        match way {
+            Some(way) => {
+                let target = self
+                    .game
+                    .with_untracked(|game| arrow_target(game, index, way));
+                if let Some(at) = target {
+                    self.act(index, |game| game.place(index, at));
+                }
+            }
+            None => self.act(index, |game| game.remove(index)),
+        }
+    }
+
+    /// The cells the held domino would cover if let go now.
+    fn landing(self) -> Option<[Cell; 2]> {
+        let held = self.drag.get().filter(|held| held.moved)?;
+        self.game
+            .with(|game| covered(game, held.index, held.target?))
+    }
+}
+
+fn facing_name(facing: Direction) -> &'static str {
+    match facing {
+        Direction::Right => "right",
+        Direction::Down => "down",
+        Direction::Left => "left",
+        Direction::Up => "up",
+    }
+}
+
+fn quarter_turns(facing: Direction) -> u16 {
+    match facing {
+        Direction::Right => 0,
+        Direction::Down => 1,
+        Direction::Left => 2,
+        Direction::Up => 3,
+    }
+}
+
+/// A domino and where it is, in words.
+fn label(game: &Game, index: usize) -> String {
+    let (Some(domino), Some(facing)) = (game.dominoes().get(index), game.facing(index)) else {
+        return String::new();
+    };
+    let place = match game.placement(index) {
+        Some(placement) => {
+            let at = placement.halves()[0].0;
+            format!("row {} column {}", at.row + 1, at.col + 1)
+        }
+        None => "in the tray".to_string(),
+    };
+    let second = match facing {
+        Direction::Down => "below",
+        Direction::Up => "above",
+        other => facing_name(other),
+    };
+    format!(
+        "Domino {} and {}, {place}, second half {second}",
+        domino.first(),
+        domino.second()
+    )
+}
+
+/// The board on its sheet of paper, with the tray beside or below it.
+#[component]
+pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
+    let game = Game::new(puzzle.board, puzzle.dominoes);
+    let board = game.board().clone();
+    let count = game.dominoes().len();
+    let cells = || board.regions().iter().flat_map(|region| &region.cells);
+    let rows = cells()
+        .map(|cell| u16::from(cell.row) + 1)
+        .max()
+        .unwrap_or(0);
+    let cols = cells()
+        .map(|cell| u16::from(cell.col) + 1)
+        .max()
+        .unwrap_or(0);
+    let tones = draw::tones(&board);
+    let table = Table {
+        game: RwSignal::new(game),
+        drag: RwSignal::new(None),
+        said: RwSignal::new(String::new()),
+        root: NodeRef::new(),
+        board: NodeRef::new(),
+        cols,
+        rows,
+    };
+
+    let squares = board
+        .regions()
+        .iter()
+        .zip(&tones)
+        .flat_map(|(region, tone)| {
+            let class = match tone {
+                Some(tone) => format!("cell tone-{tone}"),
+                None => "cell".to_string(),
+            };
+            region.cells.iter().map(move |&cell| {
+                let landing = move || table.landing().is_some_and(|on| on.contains(&cell));
+                view! {
+                    <rect
+                        class=class.clone()
+                        class:landing=landing
+                        data-row=cell.row
+                        data-col=cell.col
+                        x=u32::from(cell.col) * 100
+                        y=u32::from(cell.row) * 100
+                        width="100"
+                        height="100"
+                    />
+                }
+            })
+        })
+        .collect_view();
+    let outlines = board
+        .regions()
+        .iter()
+        .flat_map(draw::outline)
+        .map(|line| {
+            let [x1, y1, x2, y2] = line.map(|at| u32::from(at) * 100);
+            view! { <line x1=x1 y1=y1 x2=x2 y2=y2/> }
+        })
+        .collect_view();
+    // A tag hangs on the bottom right corner of its region's last cell.
+    let tags = board
+        .regions()
+        .iter()
+        .zip(&tones)
+        .filter_map(|(region, tone)| {
+            let class = match tone {
+                Some(tone) => format!("tag tone-{tone}"),
+                None => "tag".to_string(),
+            };
+            let rule = region.rule?;
+            let last = region.cells.iter().max()?;
+            let at = format!(
+                "--x:{};--y:{}",
+                u16::from(last.col) + 1,
+                u16::from(last.row) + 1
+            );
+            Some(view! {
+                <span class=class style=at role="img" aria-label=draw::tag_label(rule, region)>
+                    {draw::tag_text(rule)}
+                </span>
+            })
+        })
+        .collect_view();
+
+    // Each domino has a button on the board or in its own place in the tray.
+    // The memo keeps that button while the domino moves about on one of them.
+    let placed: Vec<Memo<bool>> = (0..count)
+        .map(|index| Memo::new(move |_| table.game.with(|game| game.placement(index).is_some())))
+        .collect();
+    let on_board = placed
+        .iter()
+        .enumerate()
+        .map(|(index, &placed)| move || placed.get().then(|| view! { <Piece table index/> }))
+        .collect_view();
+    let tray = placed
+        .iter()
+        .enumerate()
+        .map(|(index, &placed)| {
+            view! { <li>{move || (!placed.get()).then(|| view! { <Piece table index/> })}</li> }
+        })
+        .collect_view();
+
+    view! {
+        <div class="table" node_ref=table.root>
+            <section class="sheet" aria-label="Board">
+                <div
+                    class="board"
+                    node_ref=table.board
+                    style=format!("--cols:{cols};--rows:{rows}")
+                >
+                    <svg viewBox=format!("0 0 {} {}", cols * 100, rows * 100) aria-hidden="true">
+                        {squares}
+                        <g class="outline">{outlines}</g>
+                    </svg>
+                    {on_board}
+                    {tags}
+                </div>
+            </section>
+            <section class="tray" aria-label="Tray">
+                <h2>"The tray"</h2>
+                <ul>{tray}</ul>
+            </section>
+        </div>
+        {move || {
+            table
+                .drag
+                .get()
+                .filter(|held| held.moved)
+                .map(|held| {
+                    let (domino, facing) = table
+                        .game
+                        .with(|game| {
+                            (game.dominoes()[held.index], game.facing(held.index))
+                        });
+                    let at = format!(
+                        "--cell:{}px;left:{}px;top:{}px",
+                        held.cell,
+                        held.now.0 + held.hold.0 * held.cell,
+                        held.now.1 + held.hold.1 * held.cell,
+                    );
+                    view! {
+                        <div class="ghost" style=at aria-hidden="true">
+                            <Bone domino facing=move || facing.unwrap_or(Direction::Right)/>
+                        </div>
+                    }
+                })
+        }}
+        <p class="help">
+            "Drag a domino onto the board. Click it to turn it clockwise. "
+            "Keyboard: Tab to a domino, Enter to turn it, arrow keys to place or move it, "
+            "Delete to send it back."
+        </p>
+        <p class="said" role="status">{move || table.said.get()}</p>
+    }
+}
+
+/// A domino's button, on the board or in the tray.
+#[component]
+fn Piece(table: Table, index: usize) -> impl IntoView {
+    let domino = table.game.with_untracked(|game| game.dominoes()[index]);
+    let facing = move || {
+        table
+            .game
+            .with(|game| game.facing(index))
+            .unwrap_or(Direction::Right)
+    };
+    // The top left of the two cells, wherever the first half is.
+    let corner = move || {
+        table.game.with(|game| {
+            let [(a, _), (b, _)] = game.placement(index)?.halves();
+            Some((a, a.min(b)))
+        })
+    };
+    let held = move || {
+        table
+            .drag
+            .get()
+            .is_some_and(|held| held.moved && held.index == index)
+    };
+
+    view! {
+        <button
+            type="button"
+            class="bone"
+            class:upright=move || quarter_turns(facing()) % 2 == 1
+            class:held=held
+            data-domino=index
+            data-facing=move || facing_name(facing())
+            data-row=move || corner().map(|(first, _)| first.row)
+            data-col=move || corner().map(|(first, _)| first.col)
+            style:--col=move || corner().map(|(_, at)| at.col.to_string())
+            style:--row=move || corner().map(|(_, at)| at.row.to_string())
+            aria-label=move || table.game.with(|game| label(game, index))
+            on:pointerdown=move |event| table.press(index, event)
+            on:pointermove=move |event| table.pointer_move(event)
+            on:pointerup=move |event| table.release(event)
+            on:pointercancel=move |event| table.cancel(event)
+            on:click=move |event| table.click(index, event)
+            on:keydown=move |event| table.key(index, event)
+        >
+            <Bone domino facing/>
+        </button>
+    }
+}
+
+/// One domino, drawn with its first half on the left and then turned.
+#[component]
+fn Bone(domino: Domino, facing: impl Fn() -> Direction + Send + 'static) -> impl IntoView {
+    let halves = [(domino.first(), 0), (domino.second(), 100)];
+    let pips = halves
+        .into_iter()
+        .flat_map(|(value, left)| {
+            draw::pips(value).iter().map(move |&spot| {
+                let x = left + 30 + u32::from(spot % 3) * 20;
+                let y = 30 + u32::from(spot / 3) * 20;
+                view! { <circle cx=x cy=y r="8"/> }
+            })
+        })
+        .collect_view();
+
+    view! {
+        <svg
+            class="domino"
+            viewBox="0 0 200 100"
+            aria-hidden="true"
+            style:--turn=move || format!("{}deg", quarter_turns(facing()) * 90)
+        >
+            <rect x="2" y="2" width="196" height="96" rx="12"/>
+            <line x1="100" y1="12" x2="100" y2="88"/>
+            {pips}
+        </svg>
+    }
+}
