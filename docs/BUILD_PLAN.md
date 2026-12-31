@@ -1,0 +1,295 @@
+# Boneyard build plan
+
+Twenty-eight chunks for Claude Code to build in order. Each one fits in a single session, ends with passing tests, and leaves the game working.
+
+Boneyard is a domino logic puzzle for personal use, with fewer than 10 players. It runs on Vercel, costs nothing, and is written in Rust. This file is self-contained, so Claude Code does not need the PRD.
+
+## How to run it
+
+1. Create an empty private GitHub repo and put this file in the root.
+2. Open Claude Code in the repo and paste the prompt below.
+3. Review the result, play it if there is something to play, then start a **new session** and paste the same prompt.
+
+```text
+Read BUILD_PLAN.md. Find the first unchecked chunk and build only that chunk.
+Follow the project rules. Write the tests listed under "Done when" first.
+When every check passes, tick the chunk, add any decision you made to the
+decision log, commit, and stop. If a check cannot pass, stop and tell me why.
+Do not start the next chunk.
+```
+
+**You need before chunk 1:** Rust through `rustup`, Trunk, the Vercel CLI, and a Vercel Hobby account linked to GitHub.
+**You need before chunk 23:** a free Upstash Redis database, added through the Vercel Marketplace.
+
+## Project rules
+
+Chunk 1 copies this section into `CLAUDE.md`.
+
+- **Rust everywhere.** The only JavaScript is what Trunk and wasm-bindgen generate. HTML and CSS are fine.
+- **One engine.** Every game rule lives in `crates/engine`. The web app and the server call it and never reimplement a rule.
+- **The engine is pure.** No clock, network, storage, or global random numbers. Callers pass in seeds and times.
+- **Same seed, same board, on every machine.** Browsers run 32-bit WebAssembly and servers run 64-bit, so never sample or hash a `usize`. Use `u32` or `u64`, use `ChaCha8Rng`, and never iterate a `HashMap` where order affects the result.
+- **No panics on player input.** Return a `Result`.
+- **Pin versions** and commit `Cargo.lock`. Use the newest stable release, not a release candidate. Ask before adding a dependency that is not named here.
+- **Before every commit:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --workspace` all pass.
+- **Original content only.** Do not use the Pips name, its art, or its boards, including in tests.
+
+### Layout
+
+```text
+Cargo.toml          workspace, plus the package that holds the API functions
+api/                one Rust file per Vercel function
+crates/engine/      rules, solver, generator, mechanics (no I/O)
+crates/web/         Leptos app, client-side rendered, built with Trunk
+crates/tools/       command-line helpers, such as the board picker
+content/            world files: maps, boards, story text
+```
+
+### Game rules
+
+- A board is a set of cells split into regions. A region has one rule or none.
+- Rules: exact sum, greater than, less than, all equal, all different.
+- A domino has two halves, each 0 to 6. It covers two cells that share an edge. Touching dominoes do not need to match.
+- The board is solved when every cell is covered and every rule holds. Any arrangement that does this counts.
+- One click turns a domino 90 degrees clockwise around its first half. If that does not fit, turn around the second half. If that does not fit, flip it end to end in place.
+
+---
+
+## Phase A: Foundation
+
+### [ ] 1. Prove the stack on Vercel
+
+**Build:** the workspace and layout above, and `CLAUDE.md`. `engine` exposes a `version()` function. The web app shows it through WebAssembly. `api/health.rs` returns it as JSON. A GitHub Actions workflow builds everything on Linux and deploys with `vercel build` and `vercel deploy --prebuilt`.
+
+**Done when:**
+- The live URL shows the engine version in the page.
+- `/api/health` on the same URL returns the same version.
+- A push to `main` redeploys without manual steps.
+
+**Stop if:** the static app and the Rust function will not deploy together in one project. Report the error. The fallback is two Vercel projects.
+
+### [ ] 2. Lock down quality checks
+
+**Build:** CI runs format, lint, tests, and a WebAssembly build on every push. Add `cargo-deny` for vulnerable or yanked crates. Pin the toolchain in `rust-toolchain.toml`.
+
+**Done when:** a deliberate formatting error fails CI, and removing it passes.
+
+---
+
+## Phase B: Engine
+
+Nothing here has a screen. Tests are the proof.
+
+### [ ] 3. Board model and rule checker
+
+**Build:** types for cell, region, rule, domino, board, and placement. A function that reports each region as open, met, or broken. JSON serialization with a format version number.
+
+**Done when:** every rule has passing and failing tests, a partly filled region reports open, and a board survives a round trip through JSON.
+
+### [ ] 4. Placement and rotation
+
+**Build:** place, move, remove, and rotate, including both fallbacks in the game rules.
+
+**Done when:**
+- Tests cover a free turn, a turn around the second half, and a flip in place.
+- A property test makes 10,000 random moves without an overlap or a half off the board.
+
+### [ ] 5. Exact solver
+
+**Build:** a backtracking solver that counts distinct value grids up to a limit. Fill the cell with the fewest open neighbors first, and abandon a region as soon as its rule cannot hold.
+
+**Done when:** it finds one solution on a hand-made unique board, two on a hand-made ambiguous board, and none on an impossible board. A 14-domino board finishes in under 100 ms natively in release mode.
+
+### [ ] 6. Seeded generator
+
+**Build:** `generate(seed, difficulty, generator_version)`. Tile a random shape, assign dominoes from a double-six set, carve regions, then derive rules from the values. Sizes: 5, 8, and 14 dominoes.
+
+**Done when:**
+- 1,000 seeds per difficulty all have a solution.
+- Stored results for 20 seeds match in a native test **and** in a WebAssembly test.
+
+### [ ] 7. Deduction solver and difficulty
+
+**Build:** a second solver that uses only steps a person can explain: sum limits, a domino with one possible position, and counting what is left in the tray. Allow a single "if this, then contradiction" step on Hard only. It returns the ordered steps. The generator tightens loose rules and retries until this solver can finish the board.
+
+**Note:** a board that logic can finish has exactly one value grid, so this also removes ambiguous boards.
+
+**Done when:**
+- Every accepted board has one value grid according to the solver in chunk 5.
+- Difficulty comes from the steps needed, not from board size alone.
+- Hard boards average under 2 seconds to generate in WebAssembly. If not, report the acceptance rate before optimizing.
+
+### [ ] 8. Shaped boards
+
+**Build:** accept an outline drawn in text, check that dominoes can tile it by using bipartite matching, and generate a board inside it.
+
+**Done when:** a ship outline produces a board, and an outline with an even number of cells that still cannot be tiled returns a clear error.
+
+---
+
+## Phase C: Playable game
+
+The aim is to match the existing prototype, now in Rust.
+
+### [ ] 9. Draw the board and tray
+
+**Build:** a Leptos page that draws a generated board, region colors, rule tags, and the tray. Raspberry table, ivory dominoes, no NYT styling.
+
+**Done when:** boards of all three sizes fit at 360 px and 1,280 px wide without sideways scrolling.
+
+### [ ] 10. Drag, rotate, and keyboard
+
+**Build:** drag with mouse or touch, with the landing cells highlighted. A click turns the domino. An illegal drop returns it, and a drop off the board sends it to the tray. Tab, Enter, arrow keys, and Delete do the same by keyboard.
+
+**Done when:** a browser test solves a board by dragging, and a second test solves one by keyboard alone.
+
+### [ ] 11. Feedback and controls
+
+**Build:** tags change when a region is met or broken, using an icon as well as color. Undo, reset, timer, and a solved message.
+
+**Done when:** undo reverses every kind of move, and the timer pauses while the tab is hidden.
+
+### [ ] 12. Save and new board
+
+**Build:** save the current game in browser storage with a version number. Run generation in a Web Worker and keep one board ready per difficulty.
+
+**Done when:** a reload restores the game exactly, a damaged save starts a new game instead of crashing, and the page stays responsive during generation.
+
+> **Play it.** This should replace the prototype. Fix anything that feels worse before moving on.
+
+---
+
+## Phase D: Catacombs
+
+### [ ] 13. Fog in the engine
+
+**Build:** a region's rule stays hidden until a domino covers a cell in that region or beside it. Once revealed, it stays revealed. Extend the deduction solver to use visible rules only.
+
+**Done when:** each accepted fog board starts with at least one visible rule and can be finished without a guess, and a test board that needs a guess is rejected.
+
+### [ ] 14. Fog on screen
+
+**Build:** hidden regions look fogged and show no rule. Revealing one plays a short effect, and reduced-motion settings skip it.
+
+**Done when:** a hidden rule appears nowhere in the page text or accessibility labels.
+
+### [ ] 15. World files and board picker
+
+**Build:** a file format for worlds in `content/`. A command-line tool that generates fog candidates, ranks them by difficulty, and prints them for review. Use it to pick six boards and a larger shaped boss.
+
+**Done when:** all seven boards pass the fog check in CI, and difficulty rises from the first to the boss.
+
+### [ ] 16. Map and progress
+
+**Build:** a Catacombs map with the six boards, one branch, and the boss. Solving a board opens the next path. Progress is saved.
+
+**Done when:** both branches lead to the boss, locked boards cannot be opened, and progress survives a reload.
+
+### [ ] 17. Story and reward
+
+**Build:** a story line or two after each board, an ending, and a bone domino set unlocked by the boss. Drafted text goes in `content/` so it is easy to edit.
+
+**Done when:** a full playthrough works from the first board to the reward, and the set can be switched on anywhere.
+
+> **Decision point.** Play all of Catacombs, and ask a friend to. If fog is not fun, change it here before building more modes.
+
+---
+
+## Phase E: Roguelike run
+
+### [ ] 18. Locks and lifts
+
+**Build:** engine rules for a run. A domino locks when the next one is placed. Lifting a locked domino costs one lift. A run starts with 10. The run ends when the player gives up or needs a lift with none left.
+
+**Done when:** tests cover locking, lifting, turning the newest domino for free, and running out.
+
+### [ ] 19. Run structure
+
+**Build:** a run seed produces eight boards of rising difficulty, some with fog, ending in a boss.
+
+**Done when:** the same seed gives the same run natively and in WebAssembly.
+
+### [ ] 20. Powers
+
+**Build:** after each board, choose one of three. Start with five: gain three lifts, reveal one fogged rule, swap a domino's value, relax one rule by one, and unlock the whole board once.
+
+**Done when:** each power has tests, and no power can make a solvable board unsolvable.
+
+### [ ] 21. Run screens
+
+**Build:** start, between-board choice, and result screens. Show the seed with a copy button and accept a pasted seed.
+
+**Done when:** a browser test plays a short test run to a win, and another plays one to a loss.
+
+### [ ] 22. Hints that explain
+
+**Build:** a hint button that shows the next deduction in words and highlights the cells, using the steps from chunk 7. In a run, a hint costs one lift.
+
+**Done when:** every step type has a plain sentence, and a hint given on a board with a mistake points to the mistake first.
+
+---
+
+## Phase F: Multiplayer
+
+Vercel documents WebSockets for Node, Bun, and Python, but not for Rust. With fewer than 10 players, polling once a second is simpler and stays in Rust.
+
+### [ ] 23. Room service
+
+**Build:** Rust functions to create, join, read, and update a room, with rooms stored in Redis for 24 hours. The server applies every move through the engine. Each room has a version number, and an update made against an old version is refused. Reads return "no change" when the version matches. Room IDs are long and random, and creating rooms is rate-limited.
+
+**Done when:**
+- Two updates sent at the same moment cannot both win.
+- An illegal move is refused.
+- A read costs one Redis command, and the test prints the count.
+
+### [ ] 24. Lobby and syncing
+
+**Build:** create a room, share a link, pick a nickname, and see who is there. Poll once a second during play, slow down when the tab is hidden, and stop when the room ends. Reconnect after a dropped connection.
+
+**Done when:** a browser test with two players shows a move on the other screen within two seconds, and a reload rejoins the same seat.
+
+### [ ] 25. Co-op
+
+**Build:** the tray is split in two, and each player can move only their own dominoes. Add four preset pings: "look here", "I need this cell", "your turn", and "nice". Allow any adventure or random board.
+
+**Done when:** two test players solve a board together, and the server refuses a move on a partner's domino.
+
+### [ ] 26. Head-to-head
+
+**Build:** both players get the same board after a shared countdown. Each sees the opponent's count of completed regions and nothing else. The server judges the first valid solution. One tap starts a rematch.
+
+**Done when:** the server sends no opponent placements during the race, and two near-simultaneous wins produce one winner.
+
+### [ ] 27. Ghost race
+
+**Build:** save a finished attempt as a list of timed progress changes. A friend can race against it later from a link.
+
+**Done when:** a ghost replays at the original pace, and the link works for 30 days.
+
+---
+
+## Phase G: Finish
+
+### [ ] 28. Final pass
+
+**Build:** test on a real phone, check keyboard and screen reader use, trim the WebAssembly download, and write a short README covering setup, deployment, and adding a world.
+
+**Done when:** every mode works on a phone, no accessibility errors remain in an automated check, and someone else could deploy from the README.
+
+---
+
+## Later
+
+- Harbor, Observatory, Carnival, and Clockworks worlds
+- Board editor
+- WebSockets, if Vercel documents them for Rust
+
+## Decision log
+
+Claude Code adds a line for each decision: date, chunk, what, and why.
+
+| Date | Chunk | Decision | Reason |
+| --- | --- | --- | --- |
+| 2026-12-30 | Plan | Leptos with client-side rendering | Compiles to static files, which Vercel serves without a running server |
+| 2026-12-30 | Plan | Polling, not WebSockets | Vercel does not document WebSockets for its Rust runtime |
+| 2026-12-30 | Plan | Upstash Redis for rooms | Function instances do not share memory, and the free tier covers this group |
