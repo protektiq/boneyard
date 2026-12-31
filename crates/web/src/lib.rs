@@ -1,6 +1,7 @@
 //! The Boneyard web app, rendered in the browser.
 
 mod app;
+mod clock;
 mod draw;
 mod play;
 mod table;

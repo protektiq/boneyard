@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::{Board, Cell, Domino, Placement};
+use crate::{Board, Cell, Domino, Placement, RegionStatus};
 
 /// Which way a domino's second half lies from its first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +101,21 @@ impl Game {
             .collect()
     }
 
+    /// The status of every region, in the order of [`Board::regions`].
+    pub fn statuses(&self) -> Vec<RegionStatus> {
+        // A game's placements are always legal, so the check cannot fail.
+        self.board
+            .check(&self.placements())
+            .unwrap_or_else(|_| vec![RegionStatus::Open; self.board.regions().len()])
+    }
+
+    /// Whether every cell is covered and every rule holds.
+    pub fn is_solved(&self) -> bool {
+        self.statuses()
+            .iter()
+            .all(|&status| status == RegionStatus::Met)
+    }
+
     /// Puts a domino's first half on `at`, keeping the way it faces. The domino
     /// may come from the tray or from elsewhere on the board.
     pub fn place(&mut self, index: usize, at: Cell) -> Result<(), MoveError> {
@@ -180,6 +195,8 @@ pub enum MoveError {
     OffBoard,
     /// Another domino is already on this cell.
     Overlap(Cell),
+    /// The board is solved, so its dominoes stay where they are.
+    Solved,
 }
 
 impl fmt::Display for MoveError {
@@ -187,6 +204,7 @@ impl fmt::Display for MoveError {
         match self {
             MoveError::NoSuchDomino(index) => write!(f, "there is no domino {index}"),
             MoveError::InTray(index) => write!(f, "domino {index} is already in the tray"),
+            MoveError::Solved => write!(f, "the board is already solved"),
             MoveError::OffBoard => write!(f, "the domino would not be on the board"),
             MoveError::Overlap(cell) => {
                 write!(

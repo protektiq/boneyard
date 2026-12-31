@@ -1,7 +1,7 @@
 //! What the board looks like: tag text, region colors, outlines, and pips.
 //! Nothing here decides a game rule.
 
-use engine::{Board, Cell, Region, Rule};
+use engine::{Board, Cell, Region, RegionStatus, Rule};
 
 /// How many region colors the stylesheet defines, as `.tone-0` onward.
 pub const TONES: usize = 7;
@@ -32,6 +32,15 @@ pub fn tag_label(rule: Rule, region: &Region) -> String {
         .map(|cell| format!("row {} column {}", cell.row + 1, cell.col + 1))
         .collect();
     format!("{rule}: {}", cells.join(", "))
+}
+
+/// What a tag's label adds once its region is full.
+pub fn status_words(status: RegionStatus) -> &'static str {
+    match status {
+        RegionStatus::Open => "",
+        RegionStatus::Met => ", met",
+        RegionStatus::Broken => ", broken",
+    }
 }
 
 /// A color for each region with a rule, different from its neighbors' colors

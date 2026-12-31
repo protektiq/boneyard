@@ -168,7 +168,7 @@ The aim is to match the existing prototype, now in Rust.
 
 **Done when:** a browser test solves a board by dragging, and a second test solves one by keyboard alone.
 
-### [ ] 11. Feedback and controls
+### [x] 11. Feedback and controls
 
 **Build:** tags change when a region is met or broken, using an icon as well as color. Undo, reset, timer, and a solved message.
 
@@ -363,3 +363,9 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 10 | Browser tests send their own pointer and key events; Tab and Enter's default actions are imitated | A page cannot send trusted input to itself; real mouse, touch, and keys were also checked once through ChromeDriver |
 | 2026-12-31 | 10 | Read `getBoundingClientRect` through `js_sys` | Avoids a direct `web-sys` dependency |
 | 2026-12-31 | 10 | Pips on a domino sit closer together, and rule tags are shorter below 600 px | Keeps tags off the pips on small cells |
+| 2026-12-31 | 11 | The engine's `History` holds undo and reset, and the engine says when a board is solved | Later modes share one rule for what can be taken back |
+| 2026-12-31 | 11 | As in the prototype, a solved board is frozen until Reset, which then starts over with a zero clock; any other reset can be undone | Keeps the finished time honest |
+| 2026-12-31 | 11 | The clock starts on the first move, stops when solved, and pauses while the tab is hidden | Matches the prototype |
+| 2026-12-31 | 11 | A full region's tag keeps its color and gains a tick or a cross; broken also gets a red double edge | Color is never the only sign |
+| 2026-12-31 | 11 | The met glitch moves only a shadow, and reduced motion turns it off | Sliding the tag put it over a pip |
+| 2026-12-31 | 11 | Controls with nothing to do are marked `aria-disabled`, not disabled | A button keeps keyboard focus after the last undo |

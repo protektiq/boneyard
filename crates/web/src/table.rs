@@ -1,12 +1,16 @@
 //! The board and tray, and moving dominoes between them by pointer or key.
 
-use engine::{Cell, Direction, Domino, Game, MoveError, Puzzle};
+use std::time::Duration;
+
+use engine::{Cell, Direction, Domino, Game, History, MoveError, Puzzle, RegionStatus};
 use leptos::ev::{KeyboardEvent, MouseEvent, PointerEvent};
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
-use leptos::web_sys::js_sys::{Function, Reflect};
+use leptos::wasm_bindgen::closure::Closure;
+use leptos::web_sys::js_sys::{Date, Function, Reflect};
 use leptos::web_sys::{Element, HtmlElement};
 
+use crate::clock::{self, Clock};
 use crate::draw;
 use crate::play::{aim, arrow_target, covered};
 
@@ -54,7 +58,12 @@ struct Drag {
 
 #[derive(Clone, Copy)]
 struct Table {
-    game: RwSignal<Game>,
+    history: RwSignal<History>,
+    /// Whether a move has been made, which is what starts the clock.
+    started: RwSignal<bool>,
+    clock: RwSignal<Clock>,
+    /// The time on the clock, as last read.
+    elapsed: RwSignal<f64>,
     drag: RwSignal<Option<Drag>>,
     said: RwSignal<String>,
     root: NodeRef<leptos::html::Div>,
@@ -70,21 +79,133 @@ impl Table {
         found.ok()??.dyn_into().ok()
     }
 
+    /// Whether the tab the board is in cannot be seen. Read by name, like
+    /// [`bounds`].
+    fn hidden(self) -> bool {
+        self.root
+            .get_untracked()
+            .and_then(|root| root.owner_document())
+            .and_then(|document| Reflect::get(&document, &"hidden".into()).ok())
+            .and_then(|hidden| hidden.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// Runs the clock only while someone can be playing, and reads it.
+    fn sync(self) {
+        let solved = self.history.with_untracked(|h| h.game().is_solved());
+        let running = self.started.get_untracked() && !solved && !self.hidden();
+        let now = Date::now();
+        let mut clock = self.clock.get_untracked();
+        clock.set_running(running, now);
+        self.clock.set(clock);
+        self.elapsed.set(clock.elapsed(now));
+    }
+
     /// Makes a move, if the engine allows it. A domino that changes between
     /// tray and board gets a new button, so focus is put back on it.
     fn act(self, index: usize, step: impl FnOnce(&mut Game) -> Result<(), MoveError>) {
-        let mut next = self.game.get_untracked();
-        if step(&mut next).is_err() || next == self.game.get_untracked() {
+        let mut next = self.history.get_untracked();
+        if next.act(step) != Ok(true) {
             return;
         }
-        self.said.set(label(&next, index));
-        self.game.set(next);
+        self.said.set(label(next.game(), index));
+        self.history.set(next);
+        self.started.set(true);
+        self.sync();
         leptos::task::spawn_local(async move {
             leptos::task::tick().await;
             if let Some(button) = self.button(index) {
                 // Failing to focus is harmless.
                 let _ = button.focus();
             }
+        });
+    }
+
+    fn undo(self) {
+        // Not from under a pointer that is holding a domino.
+        let mut next = self.history.get_untracked();
+        if self.drag.get_untracked().is_none() && next.undo() {
+            self.said.set("Move undone".to_string());
+            self.history.set(next);
+            self.sync();
+        }
+    }
+
+    fn reset(self) {
+        let mut next = self.history.get_untracked();
+        if self.drag.get_untracked().is_some() || !next.can_reset() {
+            return;
+        }
+        // Reset after solving starts over, clock and all.
+        if next.reset() {
+            self.started.set(false);
+            self.clock.set(Clock::default());
+        }
+        self.said.set("Every domino is in the tray".to_string());
+        self.history.set(next);
+        self.sync();
+    }
+
+    fn solved(self) -> bool {
+        self.history.with(|h| h.game().is_solved())
+    }
+
+    /// The board's state in words, when there is something to say.
+    fn message(self) -> String {
+        self.history.with(|history| {
+            let game = history.game();
+            let statuses = game.statuses();
+            if game.is_solved() {
+                let time = clock::text(self.elapsed.get());
+                return format!("Solved in {time}. Every region checks out.");
+            }
+            if statuses.contains(&RegionStatus::Open) {
+                return String::new();
+            }
+            let broken = statuses
+                .iter()
+                .filter(|&&status| status == RegionStatus::Broken)
+                .count();
+            let regions = if broken == 1 {
+                "region is"
+            } else {
+                "regions are"
+            };
+            format!("Board full, but {broken} {regions} off. Check the crossed tags.")
+        })
+    }
+
+    /// Keeps the clock true: a few times a second, and whenever the tab is
+    /// hidden or shown.
+    fn watch_clock(self) {
+        let every = Duration::from_millis(200);
+        if let Ok(interval) = set_interval_with_handle(move || self.sync(), every) {
+            on_cleanup(move || interval.clear());
+        }
+        let listening = StoredValue::new_local(None);
+        Effect::new(move || {
+            let Some(document) = self.root.get().and_then(|root| root.owner_document()) else {
+                return;
+            };
+            let listener = Closure::<dyn Fn()>::new(move || self.sync());
+            let added = document.add_event_listener_with_callback(
+                "visibilitychange",
+                listener.as_ref().unchecked_ref(),
+            );
+            if added.is_ok() {
+                listening.set_value(Some((document, listener)));
+            }
+        });
+        on_cleanup(move || {
+            listening.with_value(|listening| {
+                if let Some((document, listener)) = listening {
+                    // Failing to remove it is harmless.
+                    let _ = document.remove_event_listener_with_callback(
+                        "visibilitychange",
+                        listener.as_ref().unchecked_ref(),
+                    );
+                }
+            });
         });
     }
 
@@ -100,14 +221,17 @@ impl Table {
         };
         let x = (now.0 - rect.left) / held.cell + held.hold.0;
         let y = (now.1 - rect.top) / held.cell + held.hold.1;
-        held.target = self.game.with_untracked(|game| aim(game, held.index, x, y));
+        held.target = self
+            .history
+            .with_untracked(|h| aim(h.game(), held.index, x, y));
         held.over = (-0.5..=f64::from(self.cols) + 0.5).contains(&x)
             && (-0.5..=f64::from(self.rows) + 0.5).contains(&y);
         held
     }
 
     fn press(self, index: usize, event: PointerEvent) {
-        if event.button() != 0 || self.drag.get_untracked().is_some() {
+        let solved = self.history.with_untracked(|h| h.game().is_solved());
+        if event.button() != 0 || self.drag.get_untracked().is_some() || solved {
             return;
         }
         let Some(button) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
@@ -123,8 +247,8 @@ impl Table {
         // A domino in the tray is drawn smaller than one on the board.
         let own = rect.width.max(rect.height) / 2.0;
         let placed = self
-            .game
-            .with_untracked(|game| game.placement(index).is_some());
+            .history
+            .with_untracked(|h| h.game().placement(index).is_some());
         let scale = if placed { cell } else { own };
         let now = (f64::from(event.client_x()), f64::from(event.client_y()));
         // Without capture, a fast pointer can leave the domino behind.
@@ -207,8 +331,8 @@ impl Table {
         match way {
             Some(way) => {
                 let target = self
-                    .game
-                    .with_untracked(|game| arrow_target(game, index, way));
+                    .history
+                    .with_untracked(|h| arrow_target(h.game(), index, way));
                 if let Some(at) = target {
                     self.act(index, |game| game.place(index, at));
                 }
@@ -220,8 +344,8 @@ impl Table {
     /// The cells the held domino would cover if let go now.
     fn landing(self) -> Option<[Cell; 2]> {
         let held = self.drag.get().filter(|held| held.moved)?;
-        self.game
-            .with(|game| covered(game, held.index, held.target?))
+        self.history
+            .with(|h| covered(h.game(), held.index, held.target?))
     }
 }
 
@@ -284,7 +408,10 @@ pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
         .unwrap_or(0);
     let tones = draw::tones(&board);
     let table = Table {
-        game: RwSignal::new(game),
+        history: RwSignal::new(History::new(game)),
+        started: RwSignal::new(false),
+        clock: RwSignal::new(Clock::default()),
+        elapsed: RwSignal::new(0.0),
         drag: RwSignal::new(None),
         said: RwSignal::new(String::new()),
         root: NodeRef::new(),
@@ -292,6 +419,8 @@ pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
         cols,
         rows,
     };
+    table.watch_clock();
+    let statuses = Memo::new(move |_| table.history.with(|h| h.game().statuses()));
 
     let squares = board
         .regions()
@@ -333,7 +462,8 @@ pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
         .regions()
         .iter()
         .zip(&tones)
-        .filter_map(|(region, tone)| {
+        .enumerate()
+        .filter_map(|(number, (region, tone))| {
             let class = match tone {
                 Some(tone) => format!("tag tone-{tone}"),
                 None => "tag".to_string(),
@@ -345,8 +475,18 @@ pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
                 u16::from(last.col) + 1,
                 u16::from(last.row) + 1
             );
+            let status = move || statuses.with(|all| all[number]);
+            let words = draw::tag_label(rule, region);
             Some(view! {
-                <span class=class style=at role="img" aria-label=draw::tag_label(rule, region)>
+                <span
+                    class=class
+                    class:met=move || status() == RegionStatus::Met
+                    class:broken=move || status() == RegionStatus::Broken
+                    style=at
+                    role="img"
+                    aria-label=move || format!("{words}{}", draw::status_words(status()))
+                >
+                    {move || view! { <Mark status=status()/> }}
                     {draw::tag_text(rule)}
                 </span>
             })
@@ -356,7 +496,9 @@ pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
     // Each domino has a button on the board or in its own place in the tray.
     // The memo keeps that button while the domino moves about on one of them.
     let placed: Vec<Memo<bool>> = (0..count)
-        .map(|index| Memo::new(move |_| table.game.with(|game| game.placement(index).is_some())))
+        .map(|index| {
+            Memo::new(move |_| table.history.with(|h| h.game().placement(index).is_some()))
+        })
         .collect();
     let on_board = placed
         .iter()
@@ -372,7 +514,33 @@ pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
         .collect_view();
 
     view! {
-        <div class="table" node_ref=table.root>
+        <div class="controls">
+            <p class="readout timer" role="timer" aria-label="Elapsed time">
+                {move || clock::text(table.elapsed.get())}
+            </p>
+            // Marked rather than disabled, so a button keeps focus when it
+            // has nothing left to do.
+            <button
+                type="button"
+                class="undo"
+                aria-disabled=move || (!table.history.with(History::can_undo)).to_string()
+                on:click=move |_| table.undo()
+            >
+                "Undo"
+            </button>
+            <button
+                type="button"
+                class="reset"
+                aria-disabled=move || (!table.history.with(History::can_reset)).to_string()
+                on:click=move |_| table.reset()
+            >
+                "Reset"
+            </button>
+        </div>
+        <p class="message" class:solved=move || table.solved() role="status">
+            {move || table.message()}
+        </p>
+        <div class="table" class:solved=move || table.solved() node_ref=table.root>
             <section class="sheet" aria-label="Board">
                 <div
                     class="board"
@@ -399,9 +567,9 @@ pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
                 .filter(|held| held.moved)
                 .map(|held| {
                     let (domino, facing) = table
-                        .game
-                        .with(|game| {
-                            (game.dominoes()[held.index], game.facing(held.index))
+                        .history
+                        .with(|h| {
+                            (h.game().dominoes()[held.index], h.game().facing(held.index))
                         });
                     let at = format!(
                         "--cell:{}px;left:{}px;top:{}px",
@@ -428,17 +596,17 @@ pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
 /// A domino's button, on the board or in the tray.
 #[component]
 fn Piece(table: Table, index: usize) -> impl IntoView {
-    let domino = table.game.with_untracked(|game| game.dominoes()[index]);
+    let domino = table.history.with_untracked(|h| h.game().dominoes()[index]);
     let facing = move || {
         table
-            .game
-            .with(|game| game.facing(index))
+            .history
+            .with(|h| h.game().facing(index))
             .unwrap_or(Direction::Right)
     };
     // The top left of the two cells, wherever the first half is.
     let corner = move || {
-        table.game.with(|game| {
-            let [(a, _), (b, _)] = game.placement(index)?.halves();
+        table.history.with(|h| {
+            let [(a, _), (b, _)] = h.game().placement(index)?.halves();
             Some((a, a.min(b)))
         })
     };
@@ -461,7 +629,7 @@ fn Piece(table: Table, index: usize) -> impl IntoView {
             data-col=move || corner().map(|(first, _)| first.col)
             style:--col=move || corner().map(|(_, at)| at.col.to_string())
             style:--row=move || corner().map(|(_, at)| at.row.to_string())
-            aria-label=move || table.game.with(|game| label(game, index))
+            aria-label=move || table.history.with(|h| label(h.game(), index))
             on:pointerdown=move |event| table.press(index, event)
             on:pointermove=move |event| table.pointer_move(event)
             on:pointerup=move |event| table.release(event)
@@ -472,6 +640,21 @@ fn Piece(table: Table, index: usize) -> impl IntoView {
             <Bone domino facing/>
         </button>
     }
+}
+
+/// The icon on a tag: a tick when its rule holds, a cross when it does not.
+#[component]
+fn Mark(status: RegionStatus) -> impl IntoView {
+    let (name, path) = match status {
+        RegionStatus::Open => return None,
+        RegionStatus::Met => ("met", "M1.5 5.5 4 8 8.5 2"),
+        RegionStatus::Broken => ("broken", "M2 2 8 8M8 2 2 8"),
+    };
+    Some(view! {
+        <svg class=name viewBox="0 0 10 10" aria-hidden="true">
+            <path d=path/>
+        </svg>
+    })
 }
 
 /// One domino, drawn with its first half on the left and then turned.

@@ -254,11 +254,109 @@ button[aria-pressed="true"] {
   white-space: nowrap;
 }
 
+/* A full region's tag is stamped with an icon, and keeps its region's color.
+   Met has a solid dark stamp; broken has a red one and a red double edge. */
+.tag svg {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 2px;
+  padding: 1px;
+  fill: none;
+  stroke: var(--sheet);
+  stroke-width: 2;
+}
+
+.tag svg.met {
+  background: var(--ink);
+}
+
+.tag svg.broken {
+  background: #a3001e;
+}
+
+.tag.met,
+.tag.broken {
+  padding: 0 3px;
+}
+
+.tag.broken {
+  border-color: #a3001e;
+  box-shadow:
+    0 0 0 2px var(--sheet),
+    0 0 0 4px #a3001e;
+}
+
+/* A short glitch as a rule is met: the tag's colors split and settle. The tag
+   itself never moves, so it cannot slide onto a pip. */
+@media (prefers-reduced-motion: no-preference) {
+  .tag.met {
+    animation: glitch 0.24s steps(1, end);
+  }
+}
+
+@keyframes glitch {
+  0% {
+    box-shadow:
+      -4px 0 0 var(--magenta),
+      4px 0 0 var(--cyan);
+  }
+  33% {
+    box-shadow:
+      4px 0 0 var(--magenta),
+      -4px 0 0 var(--cyan);
+  }
+  66% {
+    box-shadow:
+      -2px 0 0 var(--magenta),
+      2px 0 0 var(--cyan);
+  }
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+}
+
+.controls .timer {
+  margin-right: auto;
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* The space is kept, so the board does not move when a message appears. */
+.message {
+  min-height: 2.8em;
+  margin: 6px 8px;
+  text-align: center;
+  font: 600 16px/1.4 var(--serif);
+}
+
+/* Solved: a stamp across the page. */
+.message.solved {
+  padding: 8px;
+  border: 3px double var(--ink);
+  background: var(--acid);
+}
+
+.table.solved .bone {
+  cursor: default;
+}
+
 /* Narrow screens have small cells, so shorter tags keep clear of the pips. */
 @media (max-width: 599px) {
   .tag {
     height: 18px;
     line-height: 14px;
+    font-size: 13px;
   }
 }
 

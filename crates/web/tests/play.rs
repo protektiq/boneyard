@@ -9,11 +9,17 @@
 
 #![cfg(target_arch = "wasm32")]
 
+use std::cell::{Cell as Cell_, RefCell};
 use std::collections::{BTreeMap, VecDeque};
+use std::future::poll_fn;
+use std::rc::Rc;
+use std::task::{Poll, Waker};
+use std::time::Duration;
 
 use engine::{
     Cell, Difficulty, Direction, GENERATOR_VERSION, Game, Placement, Puzzle, RegionStatus, generate,
 };
+use leptos::prelude::set_timeout;
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::js_sys;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
@@ -243,18 +249,37 @@ fn assert_solved(document: &JsValue, puzzle: &Puzzle) {
     let statuses = puzzle.board.check(&placements).expect("legal placements");
     assert!(statuses.iter().all(|&status| status == RegionStatus::Met));
 
-    // Rule tags sit over the dominoes, but never over a pip.
-    for tag in all(document, ".tag") {
-        let tag = rect(&tag);
+    assert_tags_clear(document);
+}
+
+/// Rule tags sit over the dominoes, but never over a pip or each other, and
+/// stay on the page.
+fn assert_tags_clear(document: &JsValue) {
+    let tags: Vec<JsValue> = all(document, ".tag").iter().map(rect).collect();
+    let apart = |a: &JsValue, b: &JsValue| {
+        number(a, "right") <= number(b, "left")
+            || number(a, "left") >= number(b, "right")
+            || number(a, "bottom") <= number(b, "top")
+            || number(a, "top") >= number(b, "bottom")
+    };
+    let root = get(document, "documentElement");
+    let width = number(&root, "clientWidth");
+    assert!(number(&root, "scrollWidth") <= width);
+    for (at, tag) in tags.iter().enumerate() {
+        assert!(number(tag, "left") >= 0.0 && number(tag, "right") <= width);
+        for other in &tags[at + 1..] {
+            assert!(apart(tag, other), "two tags overlap");
+        }
         for pip in all(document, ".board .domino circle") {
             let pip = rect(&pip);
-            let apart = number(&tag, "right") <= number(&pip, "left")
-                || number(&tag, "left") >= number(&pip, "right")
-                || number(&tag, "bottom") <= number(&pip, "top")
-                || number(&tag, "top") >= number(&pip, "bottom");
             let edges =
                 |r: &JsValue| ["left", "top", "right", "bottom"].map(|side| number(r, side));
-            assert!(apart, "tag {:?} covers pip {:?}", edges(&tag), edges(&pip));
+            assert!(
+                apart(tag, &pip),
+                "tag {:?} covers pip {:?}",
+                edges(tag),
+                edges(&pip)
+            );
         }
     }
 }
@@ -420,9 +445,23 @@ async fn a_board_can_be_solved_by_keyboard_alone() {
         }
         assert_solved(&inner, &puzzle);
 
-        // Delete sends the focused domino back, and Enter turns it on the board.
+        // Start over and put one domino back. Delete sends the focused domino
+        // back to the tray, and Enter turns it on the board.
+        activate(&inner, "button.reset").await;
         let index = goals(&puzzle)[0].index;
         tab(&inner, index);
+        let mut game = Game::new(puzzle.board.clone(), puzzle.dominoes.clone());
+        press(&inner, "ArrowRight").await;
+        if shown(&inner, index).0.is_none() {
+            // It was left facing a way that fits nowhere.
+            press(&inner, "Enter").await;
+            press(&inner, "ArrowRight").await;
+        }
+        let (at, facing) = shown(&inner, index);
+        while game.facing(index) != Some(facing) {
+            game.rotate(index).expect("turns");
+        }
+        game.place(index, at.expect("on the board")).expect("fits");
         let before = shown(&inner, index);
         press(&inner, "Enter").await;
         game.rotate(index).expect("turns");
@@ -439,4 +478,249 @@ async fn a_board_can_be_solved_by_keyboard_alone() {
         drop(mounted);
         frame.remove();
     }
+}
+
+fn text(document: &JsValue, selector: &str) -> String {
+    let text = get(&one(document, selector), "textContent");
+    text.as_string().expect("text")
+}
+
+/// Whether a control is marked as doing nothing.
+fn off(document: &JsValue, selector: &str) -> bool {
+    attribute(&one(document, selector), "aria-disabled").as_deref() == Some("true")
+}
+
+async fn activate(document: &JsValue, selector: &str) {
+    call(&one(document, selector), "click", &[]);
+    tick().await;
+}
+
+/// How many tags show each status. Every marked tag has an icon and says its
+/// status aloud, so color is never the only sign.
+fn marked(document: &JsValue) -> (usize, usize) {
+    let count = |status: &str| {
+        let tags = all(document, &format!(".tag.{status}"));
+        for tag in &tags {
+            let label = attribute(tag, "aria-label").expect("a label");
+            assert!(label.ends_with(&format!(", {status}")), "{label}");
+        }
+        assert_eq!(
+            all(document, &format!(".tag.{status} svg.{status}")).len(),
+            tags.len()
+        );
+        tags.len()
+    };
+    let (met, broken) = (count("met"), count("broken"));
+    assert_eq!(all(document, ".tag svg").len(), met + broken);
+    (met, broken)
+}
+
+async fn set_down(document: &JsValue, index: usize, facing: Direction, a: Cell, b: Cell) {
+    for _ in 0..turns(facing) {
+        click(document, index).await;
+    }
+    let to = between(document, a, b);
+    drag(document, index, to).await;
+}
+
+/// A domino of the solution that breaks a rule if it lies the wrong way round.
+fn reversible(puzzle: &Puzzle) -> usize {
+    (0..puzzle.solution.len())
+        .find(|&at| {
+            let mut placements = puzzle.solution.clone();
+            let [(a, _), (b, _)] = placements[at].halves();
+            placements[at] = Placement::new(placements[at].domino(), b, a).expect("still adjacent");
+            let statuses = puzzle.board.check(&placements).expect("legal placements");
+            statuses.contains(&RegionStatus::Broken)
+        })
+        .expect("a domino whose direction matters")
+}
+
+#[wasm_bindgen_test]
+async fn tags_and_the_message_follow_the_rules() {
+    for (width, difficulty) in [(360, Difficulty::Hard), (1280, Difficulty::Easy)] {
+        let puzzle = puzzle(difficulty, 1);
+        let rules = puzzle.board.regions().iter().filter(|r| r.rule.is_some());
+        let rules = rules.count();
+        let (frame, inner, mounted) = open(width, difficulty, 1);
+        assert_eq!(marked(&inner), (0, 0));
+        assert_eq!(text(&inner, ".message"), "");
+
+        // Fill the board with one domino the wrong way round.
+        let wrong = reversible(&puzzle);
+        let goals = goals(&puzzle);
+        for (at, goal) in goals.iter().enumerate() {
+            if at == wrong {
+                let back = goal.facing.opposite();
+                set_down(&inner, goal.index, back, goal.other, goal.at).await;
+            } else {
+                set_down(&inner, goal.index, goal.facing, goal.at, goal.other).await;
+            }
+        }
+        let (met, broken) = marked(&inner);
+        assert!(broken > 0);
+        assert_eq!(met + broken, rules);
+        assert_tags_clear(&inner);
+        let message = text(&inner, ".message");
+        assert!(message.starts_with("Board full, but"), "{message}");
+
+        // With no room to turn, a click flips it end to end, which solves it.
+        click(&inner, goals[wrong].index).await;
+        assert_solved(&inner, &puzzle);
+        assert_eq!(marked(&inner), (rules, 0));
+        let message = text(&inner, ".message");
+        assert!(message.starts_with("Solved in 0:"), "{message}");
+
+        // A solved board stays put.
+        let index = goals[wrong].index;
+        let before = shown(&inner, index);
+        click(&inner, index).await;
+        drag(&inner, index, (2.0, 2.0)).await;
+        tab(&inner, index);
+        press(&inner, "Delete").await;
+        assert_eq!(shown(&inner, index), before);
+        assert!(off(&inner, "button.undo") && !off(&inner, "button.reset"));
+
+        activate(&inner, "button.reset").await;
+        assert_eq!(all(&inner, ".tray .bone").len(), puzzle.dominoes.len());
+        assert_eq!(marked(&inner), (0, 0));
+        assert_eq!(text(&inner, ".message"), "");
+        assert_eq!(text(&inner, ".timer"), "0:00");
+        assert!(off(&inner, "button.undo") && off(&inner, "button.reset"));
+
+        drop(mounted);
+        frame.remove();
+    }
+}
+
+#[wasm_bindgen_test]
+async fn undo_and_reset_work_from_the_page() {
+    let puzzle = puzzle(Difficulty::Easy, 1);
+    let (frame, inner, mounted) = open(360, Difficulty::Easy, 1);
+    let goals = goals(&puzzle);
+    let (first, second) = (&goals[0], &goals[1]);
+    let all_shown = || -> Vec<_> {
+        (0..puzzle.dominoes.len())
+            .map(|index| shown(&inner, index))
+            .collect()
+    };
+    assert!(off(&inner, "button.undo") && off(&inner, "button.reset"));
+
+    let mut states = vec![all_shown()];
+    // Turn in the tray, drag on, turn on the board, move by key, then remove.
+    click(&inner, second.index).await;
+    states.push(all_shown());
+    set_down(&inner, first.index, Direction::Right, first.at, first.other).await;
+    if shown(&inner, first.index).0.is_none() {
+        tab(&inner, first.index);
+        press(&inner, "ArrowRight").await;
+    }
+    states.push(all_shown());
+    click(&inner, first.index).await;
+    states.push(all_shown());
+    tab(&inner, first.index);
+    press(&inner, "ArrowDown").await;
+    if all_shown() == states[3] {
+        press(&inner, "ArrowUp").await;
+    }
+    states.push(all_shown());
+    drag(&inner, first.index, (2.0, 2.0)).await;
+    states.push(all_shown());
+    drag(
+        &inner,
+        second.index,
+        between(&inner, second.at, second.other),
+    )
+    .await;
+    activate(&inner, "button.reset").await;
+
+    // Undo the reset, the last drag, and then each move in turn.
+    activate(&inner, "button.undo").await;
+    while let Some(state) = states.pop() {
+        if all_shown() != state {
+            activate(&inner, "button.undo").await;
+        }
+        assert_eq!(all_shown(), state);
+    }
+    assert!(off(&inner, "button.undo"));
+    drop(mounted);
+    frame.remove();
+}
+
+/// Waits, so the page's own timer can run.
+async fn sleep(millis: u64) {
+    let done = Rc::new(Cell_::new(false));
+    let waker = Rc::new(RefCell::new(None::<Waker>));
+    let (fired, wake) = (done.clone(), waker.clone());
+    set_timeout(
+        move || {
+            fired.set(true);
+            if let Some(waker) = wake.borrow_mut().take() {
+                waker.wake();
+            }
+        },
+        Duration::from_millis(millis),
+    );
+    poll_fn(|context| {
+        if done.get() {
+            Poll::Ready(())
+        } else {
+            *waker.borrow_mut() = Some(context.waker().clone());
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+fn evaluate(script: &str) {
+    js_sys::Function::new_no_args(script)
+        .call0(&JsValue::NULL)
+        .expect("runs");
+}
+
+/// Makes the frame say its tab is hidden or not, and tells the page.
+fn hide(document: &JsValue, hidden: bool) {
+    let property = js_sys::Object::new();
+    for (key, value) in [("value", hidden), ("configurable", true)] {
+        js_sys::Reflect::set(&property, &key.into(), &value.into()).expect("settable");
+    }
+    let global = js_sys::global();
+    call(
+        &get(&global, "Object"),
+        "defineProperty",
+        &[document.clone(), "hidden".into(), property.into()],
+    );
+    dispatch(document, document, "Event", "visibilitychange", &[]);
+}
+
+#[wasm_bindgen_test]
+async fn the_timer_pauses_while_the_tab_is_hidden() {
+    // The page reads the time from Date.now, so the test sets it.
+    evaluate("window.realNow = Date.now; window.fakeNow = 1000; Date.now = () => window.fakeNow");
+    let at = |millis: u32| evaluate(&format!("window.fakeNow = {millis}"));
+    let (frame, inner, mounted) = open(360, Difficulty::Easy, 1);
+
+    // It starts with the first move, not before.
+    at(60_000);
+    sleep(400).await;
+    assert_eq!(text(&inner, ".timer"), "0:00");
+    click(&inner, 0).await;
+    at(65_000);
+    sleep(400).await;
+    assert_eq!(text(&inner, ".timer"), "0:05");
+
+    hide(&inner, true);
+    at(600_000);
+    sleep(400).await;
+    assert_eq!(text(&inner, ".timer"), "0:05");
+    hide(&inner, false);
+    sleep(400).await;
+    assert_eq!(text(&inner, ".timer"), "0:05");
+    at(662_000);
+    sleep(400).await;
+    assert_eq!(text(&inner, ".timer"), "1:07");
+
+    drop(mounted);
+    frame.remove();
+    evaluate("Date.now = window.realNow");
 }
