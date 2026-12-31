@@ -105,7 +105,7 @@ Play comes first:
 
 Nothing here has a screen. Tests are the proof.
 
-### [ ] 3. Board model and rule checker
+### [x] 3. Board model and rule checker
 
 **Build:** types for cell, region, rule, domino, board, and placement. A function that reports each region as open, met, or broken. JSON serialization with a format version number.
 
@@ -328,3 +328,7 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-30 | 2 | Yanked crates fail `cargo-deny`; unmaintained notices fail only for direct dependencies | Yanked only warns by default, and a transitive notice would block deploys with no fix available |
 | 2026-12-30 | 2 | `cargo-deny` checks advisories only | The plan asks for vulnerable and yanked crates, not licenses or bans |
 | 2026-12-30 | Plan | The GitHub repo is public | Owner's choice |
+| 2026-12-31 | 3 | Add `serde` to the engine, with `serde_json` | Owner approved it for board serialization |
+| 2026-12-31 | 3 | A region is open until every cell is covered, even if its rule can no longer hold | Matches the prototype; the solvers judge partial regions themselves |
+| 2026-12-31 | 3 | A region without a rule reports met once full | Every region then reports met on a solved board |
+| 2026-12-31 | 3 | The domino tray is not part of `Board` | The game rules define a board as cells and regions |

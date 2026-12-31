@@ -1,5 +1,15 @@
 //! Boneyard game rules. Pure: no clock, network, storage, or global randomness.
 
+mod board;
+mod check;
+mod domino;
+mod json;
+
+pub use board::{Board, BoardError, Cell, Region, Rule};
+pub use check::{CheckError, RegionStatus};
+pub use domino::{Domino, DominoError, Placement, PlacementError};
+pub use json::{FORMAT_VERSION, JsonError};
+
 /// The engine's version, taken from its package manifest.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
