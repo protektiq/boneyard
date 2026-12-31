@@ -1,0 +1,330 @@
+/* Paper and bone, ink outlines, and a few loud colors in the margins.
+   Decoration stays off the cells, pips, and tags. */
+:root {
+  color-scheme: light;
+  --paper: #efe7d6;
+  --sheet: #fbf7ee;
+  --bone: #fffdf5;
+  --ink: #17131f;
+  --soft: #554d60;
+  --pencil: #b9ae9a;
+  --cyan: #00766f;
+  --magenta: #b0175c;
+  --acid: #e4f04a;
+  --serif: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--paper);
+  /* A fine grid, like a drafting pad. */
+  background-image:
+    linear-gradient(#17131f0d 1px, transparent 1px),
+    linear-gradient(90deg, #17131f0d 1px, transparent 1px);
+  background-size: 24px 24px;
+  color: var(--ink);
+  font: 16px/1.4 system-ui, sans-serif;
+}
+
+main {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 16px 8px 32px;
+}
+
+header {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 8px 10px;
+  border-bottom: 3px double var(--ink);
+}
+
+h1 {
+  margin: 0;
+  font: 700 clamp(40px, 11vw, 76px) / 0.95 var(--serif);
+  letter-spacing: -0.02em;
+}
+
+.lede {
+  margin: 6px 0 0;
+  color: var(--soft);
+  font: italic 16px var(--serif);
+}
+
+.ornament {
+  flex: 0 1 160px;
+  min-width: 0;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+.ornament .door {
+  fill: var(--magenta);
+}
+
+.ornament .moon {
+  fill: var(--acid);
+}
+
+.ornament .lid {
+  fill: var(--bone);
+}
+
+.ornament .iris {
+  fill: var(--cyan);
+}
+
+.ornament .guide {
+  stroke: var(--soft);
+  stroke-width: 1;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px 8px;
+}
+
+.levels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+button {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 2px solid var(--ink);
+  background: var(--sheet);
+  color: var(--ink);
+  font: 600 16px var(--serif);
+  cursor: pointer;
+}
+
+button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--sheet);
+  box-shadow: 4px 4px 0 var(--magenta);
+}
+
+:focus-visible {
+  outline: 3px solid var(--cyan);
+  outline-offset: 3px;
+}
+
+.readout {
+  margin: 0;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--cyan);
+  color: var(--soft);
+  font: 13px var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.table {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  margin-top: 8px;
+}
+
+@media (min-width: 900px) {
+  .table {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+  }
+}
+
+/* The board's sheet: stacked paper, held by two strips of tape. The padding
+   leaves room for tags that hang over the board's edge. */
+.sheet {
+  position: relative;
+  container-type: inline-size;
+  padding: 28px 20px;
+  border: 1px solid var(--ink);
+  background: var(--sheet);
+  box-shadow:
+    5px 5px 0 var(--pencil),
+    6px 6px 0 var(--ink);
+}
+
+.sheet::before,
+.sheet::after {
+  content: "";
+  position: absolute;
+  top: -9px;
+  width: 64px;
+  height: 18px;
+  background: repeating-linear-gradient(90deg, #e4f04acc 0 6px, #cfdc3acc 6px 12px);
+}
+
+.sheet::before {
+  left: 18px;
+}
+
+.sheet::after {
+  right: 34px;
+}
+
+.board {
+  --cell: min(72px, calc(100cqw / var(--cols)));
+  position: relative;
+  width: calc(var(--cell) * var(--cols));
+  height: calc(var(--cell) * var(--rows));
+  margin: 0 auto;
+}
+
+.board svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.cell {
+  fill: #d9d2c3;
+  stroke: #17131f40;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.tone-0 {
+  fill: #ffc247;
+}
+
+.tone-1 {
+  fill: #72d6e4;
+}
+
+.tone-2 {
+  fill: #ff9079;
+}
+
+.tone-3 {
+  fill: #c6a8f5;
+}
+
+.tone-4 {
+  fill: #a9dc8c;
+}
+
+.tone-5 {
+  fill: #ff9ecb;
+}
+
+.tone-6 {
+  fill: #9db9ff;
+}
+
+.outline line {
+  stroke: var(--ink);
+  stroke-width: 3;
+  stroke-linecap: square;
+  vector-effect: non-scaling-stroke;
+}
+
+/* A rule, on a pasted label. */
+.tag {
+  position: absolute;
+  left: calc(var(--cell) * var(--x));
+  top: calc(var(--cell) * var(--y));
+  min-width: 30px;
+  height: 24px;
+  padding: 0 5px;
+  transform: translate(-50%, -50%);
+  border: 2px solid var(--ink);
+  background: var(--bone);
+  box-shadow: 2px 2px 0 var(--ink);
+  font: 700 14px/20px var(--mono);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.tray {
+  padding: 12px 12px 16px;
+  border: 1px solid var(--ink);
+  background: #2b2438;
+  /* A mended corner. */
+  background-image: linear-gradient(225deg, transparent 22px, #c99a2e 22px 25px, transparent 25px);
+  color: var(--sheet);
+}
+
+.tray h2 {
+  margin: 0 0 12px;
+  font: italic 400 20px var(--serif);
+}
+
+.tray ul {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.domino {
+  display: block;
+  width: 72px;
+  height: 36px;
+}
+
+@media (min-width: 600px) {
+  .domino {
+    width: 88px;
+    height: 44px;
+  }
+}
+
+.domino rect {
+  fill: var(--bone);
+  stroke: var(--ink);
+  stroke-width: 4;
+}
+
+.domino line {
+  stroke: var(--soft);
+  stroke-width: 4;
+}
+
+.domino circle {
+  fill: var(--ink);
+}
+
+.key {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px 16px;
+  margin: 28px 8px 20px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ink);
+}
+
+.key div {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.key dt {
+  min-width: 30px;
+  font: 700 16px var(--mono);
+}
+
+.key dd {
+  margin: 0;
+  font: italic 15px var(--serif);
+}

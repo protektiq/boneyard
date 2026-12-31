@@ -156,7 +156,7 @@ Nothing here has a screen. Tests are the proof.
 
 The aim is to match the existing prototype, now in Rust.
 
-### [ ] 9. Draw the board and tray
+### [x] 9. Draw the board and tray
 
 **Build:** a Leptos page that draws a generated board, region colors, rule tags, and the tray. Follow the art direction, with no NYT styling.
 
@@ -353,3 +353,8 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 8 | `generate_in` fills an outline from generator version 2, drawing a new tiling each try, and gives up after 1,000 | A small outline may never need the steps a difficulty asks for |
 | 2026-12-31 | 8 | Large or solid outlines often give no board, and tightening still never splits a region | The ship (13 dominoes) always worked; solid blocks of 14 or more mostly failed; splitting fixed that but left mostly single-cell regions. Chunk 15's boss needs a narrow or ragged outline |
 | 2026-12-31 | 8 | Shaped boards have their own stored seeds, in `seeds_shaped_v2.txt` | The existing seed files stay untouched |
+| 2026-12-31 | 9 | Browser tests use `wasm-bindgen-test` in headless Chrome, with the app mounted in a frame of the width under test | No new crate, and no hand-written JavaScript |
+| 2026-12-31 | 9 | The web crate is a library with a small binary, and `App` takes its first seed and difficulty | Tests can lay out chosen boards |
+| 2026-12-31 | 9 | Three size buttons deal a new board; the page draws the seed from `Math.random` | All three sizes can be seen; saving and the worker stay in chunk 12 |
+| 2026-12-31 | 9 | The board is an SVG with rule tags as HTML labels on top | Region outlines stay even at any size, and tags keep a fixed, readable text size |
+| 2026-12-31 | 9 | System fonts only | No font download or outside service |

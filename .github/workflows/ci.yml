@@ -41,6 +41,8 @@ jobs:
         run: cargo test --locked --release -p engine --target wasm32-unknown-unknown --test speed --no-run
       - name: Time Hard boards in WebAssembly
         run: timeout 200 cargo test --locked --release -p engine --target wasm32-unknown-unknown --test speed
+      - name: Lay the page out in Chrome
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --locked -p web --target wasm32-unknown-unknown
       - name: Build for WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown -p web
       - name: Check for vulnerable or yanked crates
