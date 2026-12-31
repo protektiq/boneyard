@@ -3,11 +3,13 @@
 mod board;
 mod check;
 mod domino;
+mod game;
 mod json;
 
 pub use board::{Board, BoardError, Cell, Region, Rule};
 pub use check::{CheckError, RegionStatus};
 pub use domino::{Domino, DominoError, Placement, PlacementError};
+pub use game::{Direction, Game, MoveError};
 pub use json::{FORMAT_VERSION, JsonError};
 
 /// The engine's version, taken from its package manifest.

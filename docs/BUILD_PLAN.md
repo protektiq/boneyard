@@ -111,7 +111,7 @@ Nothing here has a screen. Tests are the proof.
 
 **Done when:** every rule has passing and failing tests, a partly filled region reports open, and a board survives a round trip through JSON.
 
-### [ ] 4. Placement and rotation
+### [x] 4. Placement and rotation
 
 **Build:** place, move, remove, and rotate, including both fallbacks in the game rules.
 
@@ -332,3 +332,6 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 3 | A region is open until every cell is covered, even if its rule can no longer hold | Matches the prototype; the solvers judge partial regions themselves |
 | 2026-12-31 | 3 | A region without a rule reports met once full | Every region then reports met on a solved board |
 | 2026-12-31 | 3 | The domino tray is not part of `Board` | The game rules define a board as cells and regions |
+| 2026-12-31 | 4 | `Game` holds the board, the dominoes, and where each one is; `place` also moves a placed domino | Undo, saving, and rooms can copy one value |
+| 2026-12-31 | 4 | A domino's facing is engine state, in the tray too, and survives removal | Matches the prototype, so undo can reverse a turn in the tray |
+| 2026-12-31 | 4 | Add `rand_chacha` as an engine dev-dependency | The project rules name `ChaCha8Rng`; the property test uses it with a fixed seed |

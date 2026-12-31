@@ -71,6 +71,12 @@ impl Board {
     pub fn regions(&self) -> &[Region] {
         &self.regions
     }
+
+    pub fn contains(&self, cell: Cell) -> bool {
+        self.regions
+            .iter()
+            .any(|region| region.cells.contains(&cell))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
