@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "trunk build --release --offline=true crates/web/index.html",
+  "outputDirectory": "dist"
+}
