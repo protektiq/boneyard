@@ -21,24 +21,26 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Socket Firewall
+        run: npm install --global sfw@2.0.6
       - name: Install Trunk and wasm-bindgen from crates.io
         run: |
           sfw cargo install trunk --version 0.22.3 --locked
-          cargo install wasm-bindgen-cli --version 0.2.132 --locked
+          sfw cargo install wasm-bindgen-cli --version 0.2.132 --locked
       - name: Install the tools Vercel's Rust builder needs
         run: |
           sfw cargo install cargo-zigbuild --version 0.25.1 --locked
           pipx install ziglang==0.17.1
           echo "CARGO_ZIGBUILD_ZIG_PATH=$(command -v python-zig)" >> "$GITHUB_ENV"
       - name: Fetch dependencies
-        run: cargo fetch --locked
+        run: sfw cargo fetch --locked
       - name: Check
         run: |
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
           cargo test --workspace
       - name: Install the Vercel CLI
-        run: npm install --global vercel@69.12.0
+        run: sfw npm install --global vercel@69.12.0
       - name: Build and deploy
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
