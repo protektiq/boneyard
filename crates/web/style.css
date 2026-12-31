@@ -194,38 +194,38 @@ button[aria-pressed="true"] {
 }
 
 .cell {
-  fill: #d9d2c3;
+  fill: var(--tone, #d9d2c3);
   stroke: #17131f40;
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
 }
 
 .tone-0 {
-  fill: #ffc247;
+  --tone: #ffc247;
 }
 
 .tone-1 {
-  fill: #72d6e4;
+  --tone: #72d6e4;
 }
 
 .tone-2 {
-  fill: #ff9079;
+  --tone: #ff9079;
 }
 
 .tone-3 {
-  fill: #c6a8f5;
+  --tone: #c6a8f5;
 }
 
 .tone-4 {
-  fill: #a9dc8c;
+  --tone: #a9dc8c;
 }
 
 .tone-5 {
-  fill: #ff9ecb;
+  --tone: #ff9ecb;
 }
 
 .tone-6 {
-  fill: #9db9ff;
+  --tone: #9db9ff;
 }
 
 .outline line {
@@ -235,7 +235,7 @@ button[aria-pressed="true"] {
   vector-effect: non-scaling-stroke;
 }
 
-/* A rule, on a pasted label. */
+/* A rule, on a pasted label in its region's color. */
 .tag {
   position: absolute;
   left: calc(var(--cell) * var(--x));
@@ -245,7 +245,7 @@ button[aria-pressed="true"] {
   padding: 0 5px;
   transform: translate(-50%, -50%);
   border: 2px solid var(--ink);
-  background: var(--bone);
+  background: var(--tone, var(--bone));
   box-shadow: 2px 2px 0 var(--ink);
   font: 700 14px/20px var(--mono);
   text-align: center;

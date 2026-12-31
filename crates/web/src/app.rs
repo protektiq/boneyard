@@ -116,7 +116,12 @@ fn Table(puzzle: Puzzle) -> impl IntoView {
     let tags = board
         .regions()
         .iter()
-        .filter_map(|region| {
+        .zip(&tones)
+        .filter_map(|(region, tone)| {
+            let class = match tone {
+                Some(tone) => format!("tag tone-{tone}"),
+                None => "tag".to_string(),
+            };
             let rule = region.rule?;
             let last = region.cells.iter().max()?;
             let at = format!(
@@ -125,7 +130,7 @@ fn Table(puzzle: Puzzle) -> impl IntoView {
                 u16::from(last.row) + 1
             );
             Some(view! {
-                <span class="tag" style=at role="img" aria-label=draw::tag_label(rule, region)>
+                <span class=class style=at role="img" aria-label=draw::tag_label(rule, region)>
                     {draw::tag_text(rule)}
                 </span>
             })

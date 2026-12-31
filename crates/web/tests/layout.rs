@@ -110,6 +110,25 @@ fn check(width: u32, difficulty: Difficulty, seed: u64) {
         "{case}"
     );
 
+    // Each tag is filled with the color of the cell it hangs on, up and to the
+    // left of its middle.
+    let window = get(&inner, "defaultView");
+    let style = |element: &JsValue, name: &str| {
+        let computed = call(&window, "getComputedStyle", std::slice::from_ref(element));
+        get(&computed, name)
+    };
+    for tag in all(&inner, ".tag") {
+        let rect = rect(&tag);
+        let x = number(&rect, "left") + number(&rect, "width") / 2.0 - 20.0;
+        let y = number(&rect, "top") + number(&rect, "height") / 2.0 - 20.0;
+        let cell = call(&inner, "elementFromPoint", &[x.into(), y.into()]);
+        assert_eq!(
+            style(&tag, "backgroundColor"),
+            style(&cell, "fill"),
+            "{case}"
+        );
+    }
+
     // Nothing is cut off, even where it would not cause scrolling.
     for element in all(&inner, ".cell, .tag, .domino, button, h1") {
         let rect = rect(&element);
