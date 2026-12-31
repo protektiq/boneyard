@@ -18,3 +18,8 @@ vercel_runtime = "=2.4.1"
 [[bin]]
 name = "health"
 path = "api/health.rs"
+
+# The generator tries many boards and runs the deduction solver on each, which
+# is too slow to test without optimization.
+[profile.dev.package.engine]
+opt-level = 3

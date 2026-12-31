@@ -2,6 +2,7 @@
 
 mod board;
 mod check;
+mod deduce;
 mod domino;
 mod game;
 mod generate;
@@ -10,6 +11,7 @@ mod solve;
 
 pub use board::{Board, BoardError, Cell, Region, Rule};
 pub use check::{CheckError, RegionStatus};
+pub use deduce::{Conclusion, Deduction, Step, Technique};
 pub use domino::{Domino, DominoError, Placement, PlacementError};
 pub use game::{Direction, Game, MoveError};
 pub use generate::{Difficulty, GENERATOR_VERSION, GenerateError, Puzzle, generate};

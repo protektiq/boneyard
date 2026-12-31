@@ -15,7 +15,10 @@ use engine::{Difficulty, GENERATOR_VERSION, Puzzle, Rule, generate};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test;
 
-const STORED: &str = include_str!("data/seeds_v1.txt");
+const STORED: [(u32, &str); 2] = [
+    (1, include_str!("data/seeds_v1.txt")),
+    (2, include_str!("data/seeds_v2.txt")),
+];
 
 /// Twenty seeds, including some that do not fit in 32 bits.
 const SEEDS: [u64; 20] = [
@@ -76,12 +79,15 @@ fn describe(puzzle: &Puzzle) -> String {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 fn stored_seeds_still_give_the_same_boards() {
-    let mut stored = STORED.lines();
-    for difficulty in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard] {
-        for seed in SEEDS {
-            let puzzle = generate(seed, difficulty, GENERATOR_VERSION).unwrap();
-            assert_eq!(Some(describe(&puzzle).as_str()), stored.next());
+    assert_eq!(STORED.last().map(|s| s.0), Some(GENERATOR_VERSION));
+    for (version, stored) in STORED {
+        let mut stored = stored.lines();
+        for difficulty in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard] {
+            for seed in SEEDS {
+                let puzzle = generate(seed, difficulty, version).unwrap();
+                assert_eq!(Some(describe(&puzzle).as_str()), stored.next());
+            }
         }
+        assert_eq!(stored.next(), None);
     }
-    assert_eq!(stored.next(), None);
 }

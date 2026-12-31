@@ -37,6 +37,10 @@ jobs:
         run: cargo test --locked --release -p engine --test solver
       - name: Check stored seeds in WebAssembly
         run: cargo test --locked -p engine --target wasm32-unknown-unknown --test seeds
+      - name: Build the generator speed test
+        run: cargo test --locked --release -p engine --target wasm32-unknown-unknown --test speed --no-run
+      - name: Time Hard boards in WebAssembly
+        run: timeout 200 cargo test --locked --release -p engine --target wasm32-unknown-unknown --test speed
       - name: Build for WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown -p web
       - name: Check for vulnerable or yanked crates

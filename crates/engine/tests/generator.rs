@@ -1,8 +1,10 @@
-//! The seeded generator: every board it makes can be solved.
+//! The seeded generator: every board it makes can be solved by logic, one way.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use engine::{Cell, Difficulty, GENERATOR_VERSION, GenerateError, Puzzle, RegionStatus, generate};
+use engine::{
+    Cell, Difficulty, GENERATOR_VERSION, GenerateError, Puzzle, RegionStatus, Technique, generate,
+};
 
 const LEVELS: [(Difficulty, usize, u8, u8); 3] = [
     (Difficulty::Easy, 5, 4, 4),
@@ -38,10 +40,21 @@ fn pairs(dominoes: impl Iterator<Item = engine::Domino>) -> Vec<(u8, u8)> {
     pairs
 }
 
+/// Runs `check` on seeds 0 to 999, shared between the processor's cores.
+fn for_a_thousand_seeds(check: impl Fn(u64) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+    std::thread::scope(|scope| {
+        for first in 0..threads {
+            let check = &check;
+            scope.spawn(move || (first..1000).step_by(threads as usize).for_each(check));
+        }
+    });
+}
+
 #[test]
-fn a_thousand_seeds_per_difficulty_all_have_a_solution() {
+fn a_thousand_boards_per_difficulty_have_one_solution_that_logic_finds() {
     for (difficulty, count, rows, cols) in LEVELS {
-        for seed in 0..1000 {
+        for_a_thousand_seeds(|seed| {
             let puzzle = make(seed, difficulty);
             let context = format!("{difficulty:?} seed {seed}");
 
@@ -79,18 +92,52 @@ fn a_thousand_seeds_per_difficulty_all_have_a_solution() {
             for region in puzzle.board.regions() {
                 assert!(is_connected(&region.cells), "{context}");
             }
+
+            // One value grid, and it is the recorded solution's.
+            let grid = puzzle.solution.iter().flat_map(|p| p.halves()).collect();
+            assert_eq!(puzzle.board.solve(&puzzle.dominoes, 2), [grid], "{context}");
+
+            // The steps needed are the ones the difficulty asks for.
+            let (needed, allowed) = difficulty.steps();
+            let deduction = puzzle.board.deduce(&puzzle.dominoes, allowed);
+            assert!(deduction.solved, "{context}");
+            assert!(deduction.hardest() >= Some(needed), "{context}");
+            let supposed = deduction
+                .steps
+                .iter()
+                .filter(|step| step.technique == Technique::Contradiction)
+                .count();
+            assert!(supposed <= 1, "{context}");
+        });
+    }
+}
+
+#[test]
+fn harder_levels_need_harder_steps() {
+    let levels = LEVELS.map(|(difficulty, ..)| difficulty.steps());
+    for pair in levels.windows(2) {
+        assert!(pair[0].1 < pair[1].0, "{levels:?}");
+    }
+    // Easier steps alone get stuck, so the level is not just the board's size.
+    for seed in 0..50 {
+        for (difficulty, below) in [
+            (Difficulty::Medium, Technique::RegionLimit),
+            (Difficulty::Hard, Technique::TrayCount),
+        ] {
+            let puzzle = make(seed, difficulty);
+            let deduction = puzzle.board.deduce(&puzzle.dominoes, below);
+            assert!(!deduction.solved, "{difficulty:?} seed {seed}");
         }
     }
 }
 
 #[test]
-fn the_exact_solver_agrees_that_easy_and_medium_boards_can_be_solved() {
-    for difficulty in [Difficulty::Easy, Difficulty::Medium] {
-        for seed in 0..50 {
-            let puzzle = make(seed, difficulty);
-            let found = puzzle.board.solve(&puzzle.dominoes, 1);
-            assert_eq!(found.len(), 1, "{difficulty:?} seed {seed}");
-        }
+fn version_1_boards_can_still_be_built() {
+    for (difficulty, ..) in LEVELS {
+        let puzzle = generate(3, difficulty, 1).unwrap();
+        assert_eq!(puzzle.generator_version, 1);
+        let statuses = puzzle.board.check(&puzzle.solution).unwrap();
+        assert!(statuses.iter().all(|&s| s == RegionStatus::Met));
     }
 }
 

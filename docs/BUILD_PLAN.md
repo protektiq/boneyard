@@ -133,7 +133,7 @@ Nothing here has a screen. Tests are the proof.
 - 1,000 seeds per difficulty all have a solution.
 - Stored results for 20 seeds match in a native test **and** in a WebAssembly test.
 
-### [ ] 7. Deduction solver and difficulty
+### [x] 7. Deduction solver and difficulty
 
 **Build:** a second solver that uses only steps a person can explain: sum limits, a domino with one possible position, and counting what is left in the tray. Allow a single "if this, then contradiction" step on Hard only. It returns the ordered steps. The generator tightens loose rules and retries until this solver can finish the board.
 
@@ -342,3 +342,10 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 6 | `rand_chacha` becomes a regular engine dependency; numbers are drawn by the engine's own `u32` sampling | No `rand` crate to change what a seed means |
 | 2026-12-31 | 6 | Shapes fit within 4×4, 5×5, and 6×7 cells | Matches the prototype, and the widest still fits at 360 px |
 | 2026-12-31 | 6 | `Puzzle` keeps the solution it was built from | Proves every board can be solved without running the exact solver |
+| 2026-12-31 | 7 | Tightening makes boards different, so it is generator version 2; version 1 can still be built and keeps its stored boards | Old seeds must not change |
+| 2026-12-31 | 7 | Easy uses forced fits, stranded cells, and region limits; Medium must also need a one-position domino or a tray count; Hard must need the contradiction step | Difficulty comes from the steps, not only the size |
+| 2026-12-31 | 7 | "A single contradiction step" means at most one in a whole solve, using only easier steps to reach the dead end | The stricter reading of the plan |
+| 2026-12-31 | 7 | A board is finished only when every domino is placed, not just when every value is known | Players and hints need somewhere to put each domino |
+| 2026-12-31 | 7 | Tightening turns a loose rule into an exact sum and never splits a region; "all different" goes last and may cover two cells | Splitting left most regions as single cells, and "all different" had nearly vanished |
+| 2026-12-31 | 7 | The engine is optimized in dev and test builds | 1,000 boards per difficulty are too slow to test otherwise |
+| 2026-12-31 | 7 | CI limits the WebAssembly speed test to 200 seconds for 100 Hard boards | There is no clock to read in WebAssembly without a new dependency |

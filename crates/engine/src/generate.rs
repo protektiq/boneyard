@@ -1,9 +1,13 @@
 //! The seeded generator: tile a random shape with dominoes, carve it into
-//! regions, then take each region's rule from the values in it.
+//! regions, then take each region's rule from the values in it. From version 2
+//! it then tightens the rules until the deduction solver can finish the board
+//! with the steps its difficulty allows, and draws again if the board cannot
+//! be finished or turns out too easy.
 //!
 //! The same seed, difficulty, and version give the same puzzle on every
 //! machine. Any change to what this file draws from the random stream, or in
-//! what order, needs a new [`GENERATOR_VERSION`].
+//! what order, needs a new [`GENERATOR_VERSION`]. So does a change to what the
+//! deduction solver can do.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -11,10 +15,10 @@ use std::fmt;
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 
-use crate::{Board, Cell, Domino, Placement, Region, Rule};
+use crate::{Board, Cell, Domino, Placement, Region, Rule, Technique};
 
 /// The version to store beside every seed.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Difficulty {
@@ -32,6 +36,15 @@ impl Difficulty {
             Difficulty::Hard => (14, 6, 7),
         }
     }
+
+    /// The easiest and hardest that a board's hardest step may be.
+    pub fn steps(self) -> (Technique, Technique) {
+        match self {
+            Difficulty::Easy => (Technique::OnlyFit, Technique::RegionLimit),
+            Difficulty::Medium => (Technique::OnlySpot, Technique::TrayCount),
+            Difficulty::Hard => (Technique::Contradiction, Technique::Contradiction),
+        }
+    }
 }
 
 /// A generated board, its tray, and one way to solve it.
@@ -43,7 +56,8 @@ pub struct Puzzle {
     pub board: Board,
     /// Lower half first, in an order that says nothing about the solution.
     pub dominoes: Vec<Domino>,
-    /// The arrangement the rules were taken from. Others may also solve it.
+    /// The arrangement the rules were taken from. From version 2, every
+    /// solution has the same values.
     pub solution: Vec<Placement>,
 }
 
@@ -63,13 +77,14 @@ impl fmt::Display for GenerateError {
 
 impl std::error::Error for GenerateError {}
 
-/// Builds the puzzle for a seed.
+/// Builds the puzzle for a seed. Version 1 boards can still be rebuilt, but
+/// logic alone may not finish them.
 pub fn generate(
     seed: u64,
     difficulty: Difficulty,
     generator_version: u32,
 ) -> Result<Puzzle, GenerateError> {
-    if generator_version != GENERATOR_VERSION {
+    if !(1..=GENERATOR_VERSION).contains(&generator_version) {
         return Err(GenerateError::Version(generator_version));
     }
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
@@ -78,14 +93,15 @@ pub fn generate(
     rng.set_stream(difficulty as u64);
     let mut draw = Draw(rng);
 
-    let (count, rows, cols) = difficulty.size();
-    let shape = loop {
-        if let Some(shape) = draw.shape(count, rows, cols) {
-            break shape;
+    let (board, solution) = loop {
+        let (values, solution, regions) = draw.board(difficulty, generator_version);
+        if generator_version == 1 {
+            break (board(regions), solution);
+        }
+        if let Some(board) = draw.tighten(difficulty, &values, &solution, regions) {
+            break (board, solution);
         }
     };
-    let (values, solution) = draw.tile(&trimmed(shape));
-    let regions = draw.regions(&values);
 
     let mut dominoes: Vec<Domino> = solution
         .iter()
@@ -97,10 +113,26 @@ pub fn generate(
         seed,
         difficulty,
         generator_version,
-        board: Board::new(regions).expect("regions are non-empty and share no cell"),
+        board,
         dominoes,
         solution,
     })
+}
+
+fn board(regions: Vec<Region>) -> Board {
+    Board::new(regions).expect("regions are non-empty and share no cell")
+}
+
+/// Reading order, so the board does not record how it was carved.
+fn in_reading_order(regions: &mut [Region]) {
+    for region in regions.iter_mut() {
+        region.cells.sort_unstable();
+    }
+    regions.sort_unstable_by_key(|region| region.cells[0]);
+}
+
+fn sum_of(cells: &[Cell], values: &BTreeMap<Cell, u8>) -> Rule {
+    Rule::Sum(cells.iter().map(|cell| u32::from(values[cell])).sum())
 }
 
 fn lower_first(domino: Domino) -> Domino {
@@ -123,6 +155,10 @@ fn trimmed(shape: Vec<[Cell; 2]>) -> Vec<[Cell; 2]> {
         })
         .collect()
 }
+
+/// The values on a drawn shape, the dominoes that put them there, and the
+/// regions carved over them.
+type Drawn = (BTreeMap<Cell, u8>, Vec<Placement>, Vec<Region>);
 
 /// The random choices. Every number is drawn as a `u32`, never a `usize`.
 struct Draw(ChaCha8Rng);
@@ -149,6 +185,74 @@ impl Draw {
             let other = self.below(last as u32 + 1) as usize;
             items.swap(last, other);
         }
+    }
+
+    /// A random shape, its dominoes, and regions whose rules they meet.
+    fn board(&mut self, difficulty: Difficulty, version: u32) -> Drawn {
+        let (count, rows, cols) = difficulty.size();
+        let shape = loop {
+            if let Some(shape) = self.shape(count, rows, cols) {
+                break shape;
+            }
+        };
+        let (values, solution) = self.tile(&trimmed(shape));
+        // Tightening leaves few "all different" rules, so from version 2 two
+        // cells are enough for one.
+        let fewest_different = if version == 1 { 3 } else { 2 };
+        let regions = self.regions(&values, fewest_different);
+        (values, solution, regions)
+    }
+
+    /// Tightens rules until the deduction solver can finish the board. `None`
+    /// if it cannot, or if it does so without the steps the difficulty needs.
+    fn tighten(
+        &mut self,
+        difficulty: Difficulty,
+        values: &BTreeMap<Cell, u8>,
+        solution: &[Placement],
+        mut regions: Vec<Region>,
+    ) -> Option<Board> {
+        let (needed, allowed) = difficulty.steps();
+        let dominoes: Vec<Domino> = solution.iter().map(|p| p.domino()).collect();
+        loop {
+            let tried = board(regions.clone());
+            let (deduction, unplaced) = tried.deduce_to_the_end(&dominoes, allowed);
+            if deduction.solved {
+                return (deduction.hardest() >= Some(needed)).then_some(tried);
+            }
+            if !self.tighten_one(values, &unplaced, &mut regions) {
+                return None;
+            }
+        }
+    }
+
+    /// Turns one loose rule of an unfinished region into an exact sum.
+    /// "All different" goes last, or hardly any would survive. `false` if
+    /// there is none.
+    fn tighten_one(
+        &mut self,
+        values: &BTreeMap<Cell, u8>,
+        unplaced: &[Cell],
+        regions: &mut [Region],
+    ) -> bool {
+        let mut loose: Vec<usize> = (0..regions.len())
+            .filter(|&i| {
+                !matches!(regions[i].rule, Some(Rule::Sum(_) | Rule::AllEqual))
+                    && regions[i].cells.iter().any(|cell| unplaced.contains(cell))
+            })
+            .collect();
+        if loose
+            .iter()
+            .any(|&i| regions[i].rule != Some(Rule::AllDifferent))
+        {
+            loose.retain(|&i| regions[i].rule != Some(Rule::AllDifferent));
+        }
+        if loose.is_empty() {
+            return false;
+        }
+        let region = &mut regions[loose[self.below(loose.len() as u32) as usize]];
+        region.rule = Some(sum_of(&region.cells, values));
+        true
     }
 
     /// A connected shape made of `count` domino-sized pairs of cells, or
@@ -237,7 +341,7 @@ impl Draw {
 
     /// Splits the cells into connected regions, each with a rule its values
     /// already meet.
-    fn regions(&mut self, values: &BTreeMap<Cell, u8>) -> Vec<Region> {
+    fn regions(&mut self, values: &BTreeMap<Cell, u8>, fewest_different: usize) -> Vec<Region> {
         let mut order: Vec<Cell> = values.keys().copied().collect();
         self.shuffle(&mut order);
         let mut taken = BTreeSet::new();
@@ -267,15 +371,11 @@ impl Draw {
             let cells = self.grow(start, max, values, &taken, |_| true);
             taken.extend(cells.iter().copied());
             let held: Vec<u8> = cells.iter().map(|cell| values[cell]).collect();
-            let rule = self.rule(&held);
+            let rule = self.rule(&held, fewest_different);
             regions.push(Region { cells, rule });
         }
 
-        // Reading order, so the board does not record how it was carved.
-        for region in &mut regions {
-            region.cells.sort_unstable();
-        }
-        regions.sort_unstable_by_key(|region| region.cells[0]);
+        in_reading_order(&mut regions);
         regions
     }
 
@@ -313,14 +413,14 @@ impl Draw {
     }
 
     /// A rule that these values meet, or none for some single cells.
-    fn rule(&mut self, values: &[u8]) -> Option<Rule> {
+    fn rule(&mut self, values: &[u8], fewest_different: usize) -> Option<Rule> {
         let size = values.len() as u32;
         let sum: u32 = values.iter().map(|&value| u32::from(value)).sum();
         let distinct = values.iter().collect::<BTreeSet<_>>().len() == values.len();
         let roll = self.below(100);
         if size == 1 && roll < 30 {
             None
-        } else if size > 2 && distinct && roll < 50 {
+        } else if values.len() >= fewest_different && distinct && roll < 50 {
             Some(Rule::AllDifferent)
         } else if roll >= 80 && sum > 1 {
             Some(Rule::GreaterThan(sum - 1))
