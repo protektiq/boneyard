@@ -1,5 +1,5 @@
-//! The seeded generator: tile a random shape with dominoes, carve it into
-//! regions, then take each region's rule from the values in it. From version 2
+//! The seeded generator: tile a random shape, or a drawn [`Outline`], with
+//! dominoes, carve it into regions, then take each region's rule from the values in it. From version 2
 //! it then tightens the rules until the deduction solver can finish the board
 //! with the steps its difficulty allows, and draws again if the board cannot
 //! be finished or turns out too easy.
@@ -15,10 +15,19 @@ use std::fmt;
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 
-use crate::{Board, Cell, Domino, Placement, Region, Rule, Technique};
+use crate::shape::matching;
+use crate::{Board, Cell, Domino, Outline, Placement, Region, Rule, Technique};
 
 /// The version to store beside every seed.
 pub const GENERATOR_VERSION: u32 = 2;
+
+/// The first version that can fill a drawn outline.
+const FIRST_SHAPED_VERSION: u32 = 2;
+
+/// How many boards to draw inside an outline before giving up. A random shape
+/// is retried until one works, but an outline may be too small to ever need the
+/// steps a difficulty asks for.
+const SHAPED_TRIES: u32 = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Difficulty {
@@ -65,12 +74,18 @@ pub struct Puzzle {
 pub enum GenerateError {
     /// This engine cannot rebuild boards from that generator version.
     Version(u32),
+    /// No board of that difficulty turned up inside the outline.
+    NoBoard { tries: u32 },
 }
 
 impl fmt::Display for GenerateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GenerateError::Version(version) => write!(f, "unknown generator version {version}"),
+            GenerateError::NoBoard { tries } => write!(
+                f,
+                "no board of this difficulty fit the outline in {tries} tries"
+            ),
         }
     }
 }
@@ -87,11 +102,7 @@ pub fn generate(
     if !(1..=GENERATOR_VERSION).contains(&generator_version) {
         return Err(GenerateError::Version(generator_version));
     }
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    // Each difficulty draws from its own stream, so one seed gives unrelated
-    // boards.
-    rng.set_stream(difficulty as u64);
-    let mut draw = Draw(rng);
+    let mut draw = Draw::new(seed, difficulty);
 
     let (board, solution) = loop {
         let (values, solution, regions) = draw.board(difficulty, generator_version);
@@ -103,19 +114,31 @@ pub fn generate(
         }
     };
 
-    let mut dominoes: Vec<Domino> = solution
-        .iter()
-        .map(|placement| lower_first(placement.domino()))
-        .collect();
-    draw.shuffle(&mut dominoes);
+    Ok(draw.puzzle(seed, difficulty, generator_version, board, solution))
+}
 
-    Ok(Puzzle {
-        seed,
-        difficulty,
-        generator_version,
-        board,
-        dominoes,
-        solution,
+/// Builds the puzzle for a seed inside an outline. The difficulty decides which
+/// steps the board needs, and the outline decides its size.
+pub fn generate_in(
+    outline: &Outline,
+    seed: u64,
+    difficulty: Difficulty,
+    generator_version: u32,
+) -> Result<Puzzle, GenerateError> {
+    if !(FIRST_SHAPED_VERSION..=GENERATOR_VERSION).contains(&generator_version) {
+        return Err(GenerateError::Version(generator_version));
+    }
+    let mut draw = Draw::new(seed, difficulty);
+
+    for _ in 0..SHAPED_TRIES {
+        let pairs = draw.pairs(outline);
+        let (values, solution, regions) = draw.fill(&pairs, generator_version);
+        if let Some(board) = draw.tighten(difficulty, &values, &solution, regions) {
+            return Ok(draw.puzzle(seed, difficulty, generator_version, board, solution));
+        }
+    }
+    Err(GenerateError::NoBoard {
+        tries: SHAPED_TRIES,
     })
 }
 
@@ -164,6 +187,38 @@ type Drawn = (BTreeMap<Cell, u8>, Vec<Placement>, Vec<Region>);
 struct Draw(ChaCha8Rng);
 
 impl Draw {
+    fn new(seed: u64, difficulty: Difficulty) -> Draw {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        // Each difficulty draws from its own stream, so one seed gives
+        // unrelated boards.
+        rng.set_stream(difficulty as u64);
+        Draw(rng)
+    }
+
+    /// Draws the order of the tray and puts the puzzle together.
+    fn puzzle(
+        &mut self,
+        seed: u64,
+        difficulty: Difficulty,
+        generator_version: u32,
+        board: Board,
+        solution: Vec<Placement>,
+    ) -> Puzzle {
+        let mut dominoes: Vec<Domino> = solution
+            .iter()
+            .map(|placement| lower_first(placement.domino()))
+            .collect();
+        self.shuffle(&mut dominoes);
+        Puzzle {
+            seed,
+            difficulty,
+            generator_version,
+            board,
+            dominoes,
+            solution,
+        }
+    }
+
     /// A number from 0 up to but not including `limit`, each equally likely.
     fn below(&mut self, limit: u32) -> u32 {
         // Draws past the last whole multiple of `limit` would favor low ones.
@@ -195,12 +250,37 @@ impl Draw {
                 break shape;
             }
         };
-        let (values, solution) = self.tile(&trimmed(shape));
+        self.fill(&trimmed(shape), version)
+    }
+
+    /// Dominoes on these pairs of cells, and regions whose rules they meet.
+    fn fill(&mut self, shape: &[[Cell; 2]], version: u32) -> Drawn {
+        let (values, solution) = self.tile(shape);
         // Tightening leaves few "all different" rules, so from version 2 two
         // cells are enough for one.
         let fewest_different = if version == 1 { 3 } else { 2 };
         let regions = self.regions(&values, fewest_different);
         (values, solution, regions)
+    }
+
+    /// One way, of many, to cover the outline with pairs of cells.
+    fn pairs(&mut self, outline: &Outline) -> Vec<[Cell; 2]> {
+        let cells = outline.cells();
+        let mut neighbors = outline.neighbors();
+        for beside in &mut neighbors {
+            self.shuffle(beside);
+        }
+        let mut order: Vec<usize> = (0..cells.len()).collect();
+        self.shuffle(&mut order);
+        // An outline can be covered, so every cell has a partner.
+        let mut pairs: Vec<[Cell; 2]> = matching(&order, &neighbors)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(one, two)| two.filter(|&two| one < two).map(|two| [one, two]))
+            .map(|pair| pair.map(|at| cells[at]))
+            .collect();
+        self.shuffle(&mut pairs);
+        pairs
     }
 
     /// Tightens rules until the deduction solver can finish the board. `None`

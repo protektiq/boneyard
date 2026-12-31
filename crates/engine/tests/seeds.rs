@@ -10,7 +10,7 @@
 
 use std::fmt::Write;
 
-use engine::{Difficulty, GENERATOR_VERSION, Puzzle, Rule, generate};
+use engine::{Difficulty, GENERATOR_VERSION, Outline, Puzzle, Rule, generate, generate_in};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test;
@@ -19,6 +19,17 @@ const STORED: [(u32, &str); 2] = [
     (1, include_str!("data/seeds_v1.txt")),
     (2, include_str!("data/seeds_v2.txt")),
 ];
+
+/// Boards inside [`SHIP`], which versions before 2 could not make.
+const STORED_SHAPED: [(u32, &str); 1] = [(2, include_str!("data/seeds_shaped_v2.txt"))];
+
+const SHIP: &str = "
+    ....##....
+    ....####..
+    ....##....
+    ##########
+    .########.
+";
 
 /// Twenty seeds, including some that do not fit in 32 bits.
 const SEEDS: [u64; 20] = [
@@ -85,6 +96,23 @@ fn stored_seeds_still_give_the_same_boards() {
         for difficulty in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard] {
             for seed in SEEDS {
                 let puzzle = generate(seed, difficulty, version).unwrap();
+                assert_eq!(Some(describe(&puzzle).as_str()), stored.next());
+            }
+        }
+        assert_eq!(stored.next(), None);
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+fn stored_seeds_still_give_the_same_shaped_boards() {
+    assert_eq!(STORED_SHAPED.last().map(|s| s.0), Some(GENERATOR_VERSION));
+    let ship = Outline::parse(SHIP).unwrap();
+    for (version, stored) in STORED_SHAPED {
+        let mut stored = stored.lines();
+        for difficulty in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard] {
+            for seed in SEEDS {
+                let puzzle = generate_in(&ship, seed, difficulty, version).unwrap();
                 assert_eq!(Some(describe(&puzzle).as_str()), stored.next());
             }
         }

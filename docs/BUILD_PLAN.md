@@ -144,7 +144,7 @@ Nothing here has a screen. Tests are the proof.
 - Difficulty comes from the steps needed, not from board size alone.
 - Hard boards average under 2 seconds to generate in WebAssembly. If not, report the acceptance rate before optimizing.
 
-### [ ] 8. Shaped boards
+### [x] 8. Shaped boards
 
 **Build:** accept an outline drawn in text, check that dominoes can tile it by using bipartite matching, and generate a board inside it.
 
@@ -349,3 +349,7 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 7 | Tightening turns a loose rule into an exact sum and never splits a region; "all different" goes last and may cover two cells | Splitting left most regions as single cells, and "all different" had nearly vanished |
 | 2026-12-31 | 7 | The engine is optimized in dev and test builds | 1,000 boards per difficulty are too slow to test otherwise |
 | 2026-12-31 | 7 | CI limits the WebAssembly speed test to 200 seconds for 100 Hard boards | There is no clock to read in WebAssembly without a new dependency |
+| 2026-12-31 | 8 | An outline is text with `#` for cells and `.` or space for gaps, at most 56 cells; it need not be one piece | 56 cells is the whole double-six set, and no rule needs a board in one piece |
+| 2026-12-31 | 8 | `generate_in` fills an outline from generator version 2, drawing a new tiling each try, and gives up after 1,000 | A small outline may never need the steps a difficulty asks for |
+| 2026-12-31 | 8 | Large or solid outlines often give no board, and tightening still never splits a region | The ship (13 dominoes) always worked; solid blocks of 14 or more mostly failed; splitting fixed that but left mostly single-cell regions. Chunk 15's boss needs a narrow or ragged outline |
+| 2026-12-31 | 8 | Shaped boards have their own stored seeds, in `seeds_shaped_v2.txt` | The existing seed files stay untouched |

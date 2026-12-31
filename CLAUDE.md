@@ -59,7 +59,7 @@ Tools needed beyond the pinned toolchain (versions are in `.github/workflows/`):
 
 Pushing to `main` deploys through GitHub Actions once the CI checks pass. Do not run plain `vercel` or `vercel git connect`: Vercel's build servers have no Trunk. The WebAssembly seed test runs under Node through `wasm-bindgen-test-runner` (set in `.cargo/config.toml`), which comes with wasm-bindgen-cli. Some tests will be browser tests; record their commands here once they are set up.
 
-The stored boards are in `crates/engine/tests/data/seeds_v*.txt`, one file per generator version. A change that alters any of them needs a new `GENERATOR_VERSION`, not an edit to those files. From version 2 the generator accepts boards by what the deduction solver (`deduce.rs`) can do, so changing its steps or their order counts too.
+The stored boards are in `crates/engine/tests/data/seeds_v*.txt`, one file per generator version, with boards made inside an outline in `seeds_shaped_v*.txt`. A change that alters any of them needs a new `GENERATOR_VERSION`, not an edit to those files. From version 2 the generator accepts boards by what the deduction solver (`deduce.rs`) can do, so changing its steps or their order counts too.
 
 ## Project rules
 

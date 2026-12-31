@@ -7,6 +7,7 @@ mod domino;
 mod game;
 mod generate;
 mod json;
+mod shape;
 mod solve;
 
 pub use board::{Board, BoardError, Cell, Region, Rule};
@@ -14,8 +15,9 @@ pub use check::{CheckError, RegionStatus};
 pub use deduce::{Conclusion, Deduction, Step, Technique};
 pub use domino::{Domino, DominoError, Placement, PlacementError};
 pub use game::{Direction, Game, MoveError};
-pub use generate::{Difficulty, GENERATOR_VERSION, GenerateError, Puzzle, generate};
+pub use generate::{Difficulty, GENERATOR_VERSION, GenerateError, Puzzle, generate, generate_in};
 pub use json::{FORMAT_VERSION, JsonError};
+pub use shape::{Outline, OutlineError};
 pub use solve::ValueGrid;
 
 /// The engine's version, taken from its package manifest.
