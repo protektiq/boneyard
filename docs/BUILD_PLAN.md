@@ -125,7 +125,7 @@ Nothing here has a screen. Tests are the proof.
 
 **Done when:** it finds one solution on a hand-made unique board, two on a hand-made ambiguous board, and none on an impossible board. A 14-domino board finishes in under 100 ms natively in release mode.
 
-### [ ] 6. Seeded generator
+### [x] 6. Seeded generator
 
 **Build:** `generate(seed, difficulty, generator_version)`. Tile a random shape, assign dominoes from a double-six set, carve regions, then derive rules from the values. Sizes: 5, 8, and 14 dominoes.
 
@@ -338,3 +338,7 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 5 | `Board::solve` takes the dominoes and a limit, returns the value grids, and allows spare dominoes | The tray is not part of `Board`, and decoy dominoes come later |
 | 2026-12-31 | 5 | Ties for the fewest open neighbors go to the region with the fewest empty cells; when the tray exactly fills the board, the rules must also absorb its total | Cut slow cases from 71 to 1 in 1,000 random 14-domino boards |
 | 2026-12-31 | 5 | The 100 ms check is a release-mode test with its own CI step; debug runs skip it | `cargo test --workspace` builds without optimization |
+| 2026-12-31 | 6 | Add `wasm-bindgen-test` as a wasm32-only dev-dependency of the engine | Owner approved it for the WebAssembly seed test |
+| 2026-12-31 | 6 | `rand_chacha` becomes a regular engine dependency; numbers are drawn by the engine's own `u32` sampling | No `rand` crate to change what a seed means |
+| 2026-12-31 | 6 | Shapes fit within 4×4, 5×5, and 6×7 cells | Matches the prototype, and the widest still fits at 360 px |
+| 2026-12-31 | 6 | `Puzzle` keeps the solution it was built from | Proves every board can be solved without running the exact solver |

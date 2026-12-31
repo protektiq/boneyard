@@ -40,6 +40,7 @@ CI (`.github/workflows/ci.yml`) runs those three on every push, plus:
 cargo build --locked --release --target wasm32-unknown-unknown -p web
 cargo deny check advisories                                    # settings in deny.toml
 cargo test --locked --release -p engine --test solver          # includes the solver's time limit
+cargo test --locked -p engine --target wasm32-unknown-unknown --test seeds   # same seed, same board
 ```
 
 The Python reference solver runs today: `python3 docs/pips_solver.py` (`--show` also prints one solution per board).
@@ -55,7 +56,9 @@ vercel deploy --prebuilt --prod                                # manual deploy
 
 Tools needed beyond the pinned toolchain (versions are in `.github/workflows/`): Trunk, wasm-bindgen-cli (must match `wasm-bindgen` in `Cargo.lock`), cargo-zigbuild, the `ziglang` package from PyPI, cargo-deny, and the Vercel CLI.
 
-Pushing to `main` deploys through GitHub Actions once the CI checks pass. Do not run plain `vercel` or `vercel git connect`: Vercel's build servers have no Trunk. Some tests must also run under WebAssembly (seed determinism), and some are browser tests; record their commands here once they are set up.
+Pushing to `main` deploys through GitHub Actions once the CI checks pass. Do not run plain `vercel` or `vercel git connect`: Vercel's build servers have no Trunk. The WebAssembly seed test runs under Node through `wasm-bindgen-test-runner` (set in `.cargo/config.toml`), which comes with wasm-bindgen-cli. Some tests will be browser tests; record their commands here once they are set up.
+
+The stored boards are in `crates/engine/tests/data/seeds_v1.txt`. A change that alters any of them needs a new `GENERATOR_VERSION`, not an edit to that file.
 
 ## Project rules
 

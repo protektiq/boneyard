@@ -1,0 +1,87 @@
+//! Same seed, same board, on every machine. The stored results must match
+//! natively and in WebAssembly:
+//!
+//! ```sh
+//! cargo test -p engine --test seeds
+//! cargo test -p engine --test seeds --target wasm32-unknown-unknown
+//! ```
+//!
+//! A change that alters any stored board needs a new generator version.
+
+use std::fmt::Write;
+
+use engine::{Difficulty, GENERATOR_VERSION, Puzzle, Rule, generate};
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test;
+
+const STORED: &str = include_str!("data/seeds_v1.txt");
+
+/// Twenty seeds, including some that do not fit in 32 bits.
+const SEEDS: [u64; 20] = [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    42,
+    100,
+    1_000,
+    65_535,
+    1_000_000,
+    2_026_123_100,
+    u32::MAX as u64,
+    u32::MAX as u64 + 1,
+    0x0123_4567_89ab_cdef,
+    0x8000_0000_0000_0000,
+    u64::MAX - 1,
+    u64::MAX,
+];
+
+/// A puzzle on one line: the tray, each region with its rule, and the solution.
+fn describe(puzzle: &Puzzle) -> String {
+    let mut line = format!("{:?} {} |", puzzle.difficulty, puzzle.seed);
+    for domino in &puzzle.dominoes {
+        write!(line, " {}{}", domino.first(), domino.second()).unwrap();
+    }
+    line.push_str(" |");
+    for region in puzzle.board.regions() {
+        line.push(' ');
+        for cell in &region.cells {
+            write!(line, "{}{}", cell.row, cell.col).unwrap();
+            line.push('.');
+        }
+        match region.rule {
+            None => line.push('-'),
+            Some(Rule::Sum(n)) => write!(line, "{n}").unwrap(),
+            Some(Rule::GreaterThan(n)) => write!(line, ">{n}").unwrap(),
+            Some(Rule::LessThan(n)) => write!(line, "<{n}").unwrap(),
+            Some(Rule::AllEqual) => line.push('='),
+            Some(Rule::AllDifferent) => line.push('!'),
+        }
+    }
+    line.push_str(" |");
+    for placement in &puzzle.solution {
+        line.push(' ');
+        for (cell, value) in placement.halves() {
+            write!(line, "{}{}{value}", cell.row, cell.col).unwrap();
+        }
+    }
+    line
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+fn stored_seeds_still_give_the_same_boards() {
+    let mut stored = STORED.lines();
+    for difficulty in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard] {
+        for seed in SEEDS {
+            let puzzle = generate(seed, difficulty, GENERATOR_VERSION).unwrap();
+            assert_eq!(Some(describe(&puzzle).as_str()), stored.next());
+        }
+    }
+    assert_eq!(stored.next(), None);
+}

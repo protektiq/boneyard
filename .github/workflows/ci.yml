@@ -23,6 +23,8 @@ jobs:
           shims: false # the steps below call sfw explicitly
       - name: Install cargo-deny from crates.io
         run: sfw cargo install cargo-deny --version 0.22.3 --locked
+      - name: Install the WebAssembly test runner from crates.io
+        run: sfw cargo install wasm-bindgen-cli --version 0.2.132 --locked
       - name: Fetch dependencies
         run: sfw cargo fetch --locked
       - name: Check formatting
@@ -33,6 +35,8 @@ jobs:
         run: cargo test --workspace
       - name: Time the solver in release mode
         run: cargo test --locked --release -p engine --test solver
+      - name: Check stored seeds in WebAssembly
+        run: cargo test --locked -p engine --target wasm32-unknown-unknown --test seeds
       - name: Build for WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown -p web
       - name: Check for vulnerable or yanked crates

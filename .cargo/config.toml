@@ -1,0 +1,4 @@
+# Runs WebAssembly tests under Node. Needs wasm-bindgen-cli at the version of
+# wasm-bindgen in Cargo.lock.
+[target.wasm32-unknown-unknown]
+runner = "wasm-bindgen-test-runner"
