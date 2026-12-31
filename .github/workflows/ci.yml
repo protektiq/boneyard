@@ -31,6 +31,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: Time the solver in release mode
+        run: cargo test --locked --release -p engine --test solver
       - name: Build for WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown -p web
       - name: Check for vulnerable or yanked crates

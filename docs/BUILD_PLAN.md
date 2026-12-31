@@ -119,7 +119,7 @@ Nothing here has a screen. Tests are the proof.
 - Tests cover a free turn, a turn around the second half, and a flip in place.
 - A property test makes 10,000 random moves without an overlap or a half off the board.
 
-### [ ] 5. Exact solver
+### [x] 5. Exact solver
 
 **Build:** a backtracking solver that counts distinct value grids up to a limit. Fill the cell with the fewest open neighbors first, and abandon a region as soon as its rule cannot hold.
 
@@ -335,3 +335,6 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 4 | `Game` holds the board, the dominoes, and where each one is; `place` also moves a placed domino | Undo, saving, and rooms can copy one value |
 | 2026-12-31 | 4 | A domino's facing is engine state, in the tray too, and survives removal | Matches the prototype, so undo can reverse a turn in the tray |
 | 2026-12-31 | 4 | Add `rand_chacha` as an engine dev-dependency | The project rules name `ChaCha8Rng`; the property test uses it with a fixed seed |
+| 2026-12-31 | 5 | `Board::solve` takes the dominoes and a limit, returns the value grids, and allows spare dominoes | The tray is not part of `Board`, and decoy dominoes come later |
+| 2026-12-31 | 5 | Ties for the fewest open neighbors go to the region with the fewest empty cells; when the tray exactly fills the board, the rules must also absorb its total | Cut slow cases from 71 to 1 in 1,000 random 14-domino boards |
+| 2026-12-31 | 5 | The 100 ms check is a release-mode test with its own CI step; debug runs skip it | `cargo test --workspace` builds without optimization |

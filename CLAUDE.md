@@ -39,6 +39,7 @@ CI (`.github/workflows/ci.yml`) runs those three on every push, plus:
 ```sh
 cargo build --locked --release --target wasm32-unknown-unknown -p web
 cargo deny check advisories                                    # settings in deny.toml
+cargo test --locked --release -p engine --test solver          # includes the solver's time limit
 ```
 
 The Python reference solver runs today: `python3 docs/pips_solver.py` (`--show` also prints one solution per board).

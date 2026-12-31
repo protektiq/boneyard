@@ -5,12 +5,14 @@ mod check;
 mod domino;
 mod game;
 mod json;
+mod solve;
 
 pub use board::{Board, BoardError, Cell, Region, Rule};
 pub use check::{CheckError, RegionStatus};
 pub use domino::{Domino, DominoError, Placement, PlacementError};
 pub use game::{Direction, Game, MoveError};
 pub use json::{FORMAT_VERSION, JsonError};
+pub use solve::ValueGrid;
 
 /// The engine's version, taken from its package manifest.
 pub fn version() -> &'static str {
