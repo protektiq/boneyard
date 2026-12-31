@@ -320,3 +320,7 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-30 | Plan | Upstash Redis for rooms | Function instances do not share memory, and the free tier covers this group |
 | 2026-12-30 | Plan | Seven-style art direction replaces the raspberry and ivory look | Owner's choice |
 | 2026-12-30 | Plan | Clean lines everywhere, with no rough or tilted edges | Owner's feedback on the mockup |
+| 2026-12-30 | 1 | Pin Rust 1.101.0 and Leptos 0.8.23 | Newest stable releases; Leptos 0.9 is a release candidate |
+| 2026-12-30 | 1 | Add `vercel_runtime`, `tokio`, `serde_json` | The Rust function needs them |
+| 2026-12-30 | 1 | Add cargo-zigbuild and Zig (`ziglang` from PyPI) | Vercel's Rust builder needs them outside Vercel |
+| 2026-12-30 | 1 | Run CI installs through Socket Firewall | Owner's choice |

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/web"]
+members = ["crates/engine", "crates/web", "crates/tools"]
 
 [package]
 name = "boneyard-api"

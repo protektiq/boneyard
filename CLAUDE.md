@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-Boneyard is a domino logic puzzle for personal use (fewer than 10 players), written in Rust, hosted on Vercel at no cost. The repository is pre-code: there is no Cargo workspace yet, so the layout and commands below describe what `docs/BUILD_PLAN.md` specifies.
+Boneyard is a domino logic puzzle for personal use (fewer than 10 players), written in Rust, hosted on Vercel at no cost. The live site is https://boneyard-orcin.vercel.app. The build plan's ticked chunks show how far the code has got.
 
 `docs/Boneyard PRD.md` explains the why: requirements, targets and milestones. `docs/BUILD_PLAN.md` decides what to build and in what order, and is meant to be self-contained; report conflicts between them.
 
@@ -36,7 +36,18 @@ Single test: `cargo test -p <package> <test_name>`.
 
 The Python reference solver runs today: `python3 docs/pips_solver.py` (`--show` also prints one solution per board).
 
-The web app is built with Trunk. Deployment is from GitHub Actions on pushes to `main`, using `vercel build` then `vercel deploy --prebuilt`. Some tests must also run under WebAssembly (seed determinism), and some are browser tests; record their commands here once they are set up.
+Build and run from the repository root:
+
+```sh
+trunk serve crates/web/index.html                              # local web app
+trunk build --release --offline=true crates/web/index.html     # output in dist/
+CARGO_ZIGBUILD_ZIG_PATH="$(command -v python-zig)" vercel build --prod
+vercel deploy --prebuilt --prod                                # manual deploy
+```
+
+Tools needed beyond the pinned toolchain (versions are in `.github/workflows/deploy.yml`): Trunk, wasm-bindgen-cli (must match `wasm-bindgen` in `Cargo.lock`), cargo-zigbuild, the `ziglang` package from PyPI, and the Vercel CLI.
+
+Pushing to `main` deploys through GitHub Actions. Do not run plain `vercel` or `vercel git connect`: Vercel's build servers have no Trunk. Some tests must also run under WebAssembly (seed determinism), and some are browser tests; record their commands here once they are set up.
 
 ## Project rules
 
