@@ -6,7 +6,7 @@
 //! can do, so a change to which steps it finds, or in what order, needs a new
 //! [`crate::GENERATOR_VERSION`].
 
-use crate::{Board, Cell, Domino, Placement, Rule};
+use crate::{Board, Cell, Domino, Fog, Placement, Rule};
 
 /// The kinds of step, easiest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,14 +71,35 @@ impl Board {
         self.deduce_to_the_end(dominoes, hardest).0
     }
 
+    /// [`Board::deduce`] on a fog board. A rule is read only once it shows:
+    /// from the start, or after a step has said that a certain domino lies in
+    /// the region or beside it. Supposing a placement reveals nothing.
+    pub fn deduce_in_fog(&self, fog: &Fog, dominoes: &[Domino], hardest: Technique) -> Deduction {
+        self.run(dominoes, hardest, Some(fog)).0
+    }
+
     /// [`Board::deduce`], with the cells it could not place a domino on.
     pub(crate) fn deduce_to_the_end(
         &self,
         dominoes: &[Domino],
         hardest: Technique,
     ) -> (Deduction, Vec<Cell>) {
+        self.run(dominoes, hardest, None)
+    }
+
+    fn run(
+        &self,
+        dominoes: &[Domino],
+        hardest: Technique,
+        fog: Option<&Fog>,
+    ) -> (Deduction, Vec<Cell>) {
         let layout = Layout::new(self);
         let mut state = State::new(&layout, dominoes);
+        if let Some(fog) = fog {
+            for (region, visible) in state.visible.iter_mut().enumerate() {
+                *visible = fog.is_lit(region);
+            }
+        }
         let mut steps = Vec::new();
         let mut supposed = false;
         while !state.broken(&layout) && !state.finished() {
@@ -91,6 +112,7 @@ impl Board {
             });
             let Some(step) = step else { break };
             state.apply(&layout, step.conclusion);
+            state.reveal(&layout, step.conclusion);
             steps.push(step);
         }
         let solved = state.finished() && !state.broken(&layout);
@@ -139,6 +161,8 @@ struct Layout {
     edges: Vec<(usize, usize)>,
     edges_at: Vec<Vec<usize>>,
     areas: Vec<(Option<Rule>, Vec<usize>)>,
+    /// The regions a domino on each cell would reveal.
+    reveals: Vec<Vec<usize>>,
 }
 
 impl Layout {
@@ -166,11 +190,20 @@ impl Layout {
                 }
             }
         }
+        let reveals = cells
+            .iter()
+            .map(|&cell| {
+                (0..board.regions().len())
+                    .filter(|&region| board.regions()[region].is_revealed_from(cell))
+                    .collect()
+            })
+            .collect();
         Layout {
             cells,
             edges,
             edges_at,
             areas,
+            reveals,
         }
     }
 }
@@ -187,6 +220,8 @@ struct State {
     exact: bool,
     /// Set when there are too few dominoes to cover the board.
     short: bool,
+    /// Whether each region's rule can be read. All true without fog.
+    visible: Vec<bool>,
 }
 
 impl State {
@@ -204,6 +239,7 @@ impl State {
             tray,
             exact: dominoes.len() * 2 == layout.cells.len(),
             short: dominoes.len() * 2 < layout.cells.len(),
+            visible: vec![true; layout.areas.len()],
         }
     }
 
@@ -253,7 +289,8 @@ impl State {
         if layout
             .areas
             .iter()
-            .any(|area| !self.supports(area, &domains, None, Some(spare)))
+            .zip(&self.visible)
+            .any(|(area, &visible)| visible && !self.supports(area, &domains, None, Some(spare)))
         {
             return true;
         }
@@ -416,6 +453,9 @@ impl State {
             .collect();
         let spare = (technique == Technique::TrayCount).then(|| self.spare());
         for (region, area) in layout.areas.iter().enumerate() {
+            if !self.visible[region] {
+                continue;
+            }
             for &cell in &area.1 {
                 if self.values[cell].is_some() {
                     continue;
@@ -508,6 +548,23 @@ impl State {
             }
         }
         None
+    }
+
+    /// Shows the rules around a domino that a step has put down for certain,
+    /// either way round.
+    fn reveal(&mut self, layout: &Layout, conclusion: Conclusion) {
+        let cells = match conclusion {
+            Conclusion::Place(placement) => placement.halves().map(|(cell, _)| cell),
+            Conclusion::Together(_, first, second) => [first, second],
+            _ => return,
+        };
+        for cell in cells {
+            if let Ok(cell) = layout.cells.binary_search(&cell) {
+                for &region in &layout.reveals[cell] {
+                    self.visible[region] = true;
+                }
+            }
+        }
     }
 
     fn apply(&mut self, layout: &Layout, conclusion: Conclusion) {

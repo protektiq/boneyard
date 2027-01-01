@@ -23,6 +23,9 @@ const STORED: [(u32, &str); 2] = [
 /// Boards inside [`SHIP`], which versions before 2 could not make.
 const STORED_SHAPED: [(u32, &str); 1] = [(2, include_str!("data/seeds_shaped_v2.txt"))];
 
+/// The regions each board's fog leaves lit.
+const STORED_FOG: [(u32, &str); 1] = [(2, include_str!("data/seeds_fog_v2.txt"))];
+
 const SHIP: &str = "
     ....##....
     ....####..
@@ -114,6 +117,26 @@ fn stored_seeds_still_give_the_same_shaped_boards() {
             for seed in SEEDS {
                 let puzzle = generate_in(&ship, seed, difficulty, version).unwrap();
                 assert_eq!(Some(describe(&puzzle).as_str()), stored.next());
+            }
+        }
+        assert_eq!(stored.next(), None);
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+fn stored_seeds_still_give_the_same_fog() {
+    assert_eq!(STORED_FOG.last().map(|s| s.0), Some(GENERATOR_VERSION));
+    for (version, stored) in STORED_FOG {
+        let mut stored = stored.lines();
+        for difficulty in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard] {
+            for seed in SEEDS {
+                let fog = generate(seed, difficulty, version).unwrap().fog().unwrap();
+                let mut line = format!("{difficulty:?} {seed} |");
+                for region in fog.lit() {
+                    write!(line, " {region}").unwrap();
+                }
+                assert_eq!(Some(line.as_str()), stored.next());
             }
         }
         assert_eq!(stored.next(), None);

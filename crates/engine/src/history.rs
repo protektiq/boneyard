@@ -53,13 +53,14 @@ impl History {
         !self.past.is_empty() && !self.game.is_solved()
     }
 
-    /// Takes back the last move, if it can.
+    /// Takes back the last move, if it can. A rule it revealed stays revealed.
     pub fn undo(&mut self) -> bool {
         if !self.can_undo() {
             return false;
         }
         match self.past.pop() {
-            Some(last) => {
+            Some(mut last) => {
+                last.keep_revealed(&self.game);
                 self.game = last;
                 true
             }

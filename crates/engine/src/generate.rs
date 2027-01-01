@@ -17,7 +17,7 @@ use rand_chacha::rand_core::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 
 use crate::shape::matching;
-use crate::{Board, Cell, Domino, Outline, Placement, Region, Rule, Technique};
+use crate::{Board, Cell, Domino, Fog, Outline, Placement, Region, Rule, Technique};
 
 /// The version to store beside every seed.
 pub const GENERATOR_VERSION: u32 = 2;
@@ -93,6 +93,41 @@ impl fmt::Display for GenerateError {
 }
 
 impl std::error::Error for GenerateError {}
+
+/// Keeps the order rules are hidden in apart from the streams boards are drawn
+/// from.
+const FOG_STREAM: u64 = 16;
+
+impl Puzzle {
+    /// Fog for this puzzle, hiding rules one at a time for as long as the board
+    /// stays fair. `None` if logic cannot finish it with every rule showing,
+    /// which can happen to a version 1 board.
+    pub fn fog(&self) -> Option<Fog> {
+        let hardest = self.difficulty.steps().1;
+        let fair = |lit: &BTreeSet<usize>| {
+            let fog = Fog::new(lit.iter().copied());
+            self.board.check_fog(&fog, &self.dominoes, hardest).is_ok()
+        };
+        let regions = self.board.regions();
+        let mut order: Vec<usize> = (0..regions.len())
+            .filter(|&region| regions[region].rule.is_some())
+            .collect();
+        let mut lit: BTreeSet<usize> = order.iter().copied().collect();
+        if !fair(&lit) {
+            return None;
+        }
+        let mut draw = Draw::new(self.seed, self.difficulty);
+        draw.0.set_stream(FOG_STREAM + self.difficulty as u64);
+        draw.shuffle(&mut order);
+        for region in order {
+            lit.remove(&region);
+            if !fair(&lit) {
+                lit.insert(region);
+            }
+        }
+        Some(Fog::new(lit))
+    }
+}
 
 /// Builds the puzzle for a seed. Version 1 boards can still be rebuilt, but
 /// logic alone may not finish them.

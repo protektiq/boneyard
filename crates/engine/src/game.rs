@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Board, Cell, Domino, Placement, RegionStatus};
+use crate::{Board, Cell, Domino, Fog, Placement, RegionStatus, Rule};
 
 /// Which way a domino's second half lies from its first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +59,8 @@ pub struct Game {
     board: Board,
     dominoes: Vec<Domino>,
     pieces: Vec<Piece>,
+    /// Whether each region's rule shows. All true without fog.
+    revealed: Vec<bool>,
 }
 
 impl Game {
@@ -69,10 +71,42 @@ impl Game {
             at: None,
         };
         let pieces = vec![tray; dominoes.len()];
+        let revealed = vec![true; board.regions().len()];
         Game {
             board,
             dominoes,
             pieces,
+            revealed,
+        }
+    }
+
+    /// [`Game::new`] with every rule hidden but those the fog leaves lit. A
+    /// domino reveals the rules of the regions it is in or beside.
+    pub fn fogged(board: Board, dominoes: Vec<Domino>, fog: &Fog) -> Game {
+        let mut game = Game::new(board, dominoes);
+        for (region, revealed) in game.revealed.iter_mut().enumerate() {
+            *revealed = fog.is_lit(region);
+        }
+        game
+    }
+
+    /// Whether a region's rule shows. False for a region that does not exist.
+    pub fn is_revealed(&self, region: usize) -> bool {
+        self.revealed.get(region) == Some(&true)
+    }
+
+    /// The rule a player may see: none if the region is still fogged.
+    pub fn visible_rule(&self, region: usize) -> Option<Rule> {
+        if !self.is_revealed(region) {
+            return None;
+        }
+        self.board.regions()[region].rule
+    }
+
+    /// Keeps everything `later` has revealed, as undo must.
+    pub(crate) fn keep_revealed(&mut self, later: &Game) {
+        for (mine, &theirs) in self.revealed.iter_mut().zip(&later.revealed) {
+            *mine |= theirs;
         }
     }
 
@@ -201,6 +235,9 @@ impl Game {
             facing,
             at: Some(at),
         };
+        for (region, revealed) in self.board.regions().iter().zip(&mut self.revealed) {
+            *revealed |= region.is_revealed_from(at) || region.is_revealed_from(second);
+        }
         Ok(())
     }
 }

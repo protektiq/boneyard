@@ -186,7 +186,7 @@ The aim is to match the existing prototype, now in Rust.
 
 ## Phase D: Catacombs
 
-### [ ] 13. Fog in the engine
+### [x] 13. Fog in the engine
 
 **Build:** a region's rule stays hidden until a domino covers a cell in that region or beside it. Once revealed, it stays revealed. Extend the deduction solver to use visible rules only.
 
@@ -375,3 +375,8 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 12 | A press with no board ready keeps the current board and says one is being dealt. Ready boards are kept in memory, not saved | The page never blanks, and a board takes little time to make again |
 | 2026-12-31 | 12 | If the worker fails, the page says to reload rather than generating boards itself | A second way to deal would hide a broken worker |
 | 2026-12-31 | 12 | Browser tests load the built site from `crates/web/site`, and CI builds it first | Only the real page has the worker and survives a reload |
+| 2026-12-31 | 13 | A `Fog` lists the regions that start lit; `Game::fogged` tracks what has been revealed, and "beside" means sharing an edge | Mechanics stay out of `Board`, and the web asks the engine what it may show |
+| 2026-12-31 | 13 | Undo and reset, including after a solve, never hide a revealed rule | "Once revealed, it stays revealed" |
+| 2026-12-31 | 13 | The deduction solver reveals a rule only after a step puts a known domino in the region or beside it; supposing a placement reveals nothing | Strict: it may reject a fair board, but does not accept one that needs a guess |
+| 2026-12-31 | 13 | `Puzzle::fog` hides rules in a seeded order while the board stays fair, using the puzzle's difficulty; its results are stored in `seeds_fog_v2.txt` | Chunks 15 and 19 need fog boards that are the same on every machine |
+| 2026-12-31 | 13 | Saved games do not hold fog yet. The first chunk that deals a fog board in the app must save what is revealed, with a new `SAVE_VERSION` | Nothing deals fog yet, and changing the format now would discard current saves for nothing |
