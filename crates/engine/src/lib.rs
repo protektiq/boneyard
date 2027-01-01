@@ -24,7 +24,9 @@ pub use game::{Direction, Game, MoveError};
 pub use generate::{Difficulty, GENERATOR_VERSION, GenerateError, Puzzle, generate, generate_in};
 pub use history::History;
 pub use json::{FORMAT_VERSION, JsonError};
-pub use run::{Outcome, Run, RunEnd, RunError, STARTING_LIFTS};
+pub use run::{
+    BuiltBoard, Outcome, RUN_BOARDS, Run, RunBoard, RunEnd, RunError, STARTING_LIFTS, run_boards,
+};
 pub use save::{SAVE_VERSION, SavedGame};
 pub use shape::{Outline, OutlineError};
 pub use solve::ValueGrid;

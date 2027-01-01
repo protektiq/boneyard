@@ -1,29 +1,164 @@
-//! Locks and lifts. In a run a domino locks when the next one is placed, and
-//! changing a locked domino costs a lift. There is no undo or reset, which
-//! would take a move back for free.
+//! Runs. A run seed names eight boards of rising difficulty, some in fog,
+//! ending in a shaped boss. The same seed and generator version give the same
+//! run on every machine.
+//!
+//! A domino locks when the next one is placed, and changing a locked domino
+//! costs a lift. Lifts carry from board to board. There is no undo or reset,
+//! which would take a move back for free.
 
 use std::fmt;
 
-use crate::{Cell, Game, MoveError};
+use rand_chacha::ChaCha8Rng;
+use rand_chacha::rand_core::{Rng, SeedableRng};
+
+use crate::{
+    Cell, Difficulty, Fog, GENERATOR_VERSION, Game, GenerateError, MoveError, Outline, Puzzle,
+    generate, generate_in,
+};
 
 /// The lifts a run starts with.
 pub const STARTING_LIFTS: u32 = 10;
 
-/// A board being played in a run.
+/// The boards in a run, the boss included.
+pub const RUN_BOARDS: u32 = 8;
+
+/// The difficulty of each board, and whether it is in fog. The last is the
+/// boss.
+const LAYOUT: [(Difficulty, bool); RUN_BOARDS as usize] = [
+    (Difficulty::Easy, false),
+    (Difficulty::Easy, false),
+    (Difficulty::Medium, false),
+    (Difficulty::Medium, false),
+    (Difficulty::Medium, true),
+    (Difficulty::Hard, false),
+    (Difficulty::Hard, true),
+    (Difficulty::Hard, true),
+];
+
+/// A ribcage of 15 dominoes, one more than a Hard board. It is narrow all over,
+/// so nearly every seed gives a board inside it.
+const BOSS: &str = "
+    ..##..
+    ######
+    ..##..
+    ######
+    ..##..
+    ######
+    ..##..
+    .####.
+";
+
+/// How many seeds to try for the boss. Few fail.
+const BOSS_SEEDS: u32 = 8;
+
+/// The first version whose boards can be shaped and fogged fairly.
+const FIRST_RUN_VERSION: u32 = 2;
+
+/// Streams of their own, apart from those boards and fog are drawn from.
+const BOARD_STREAM: u64 = 32;
+const RETRY_STREAM: u64 = 33;
+
+/// One board of a run, before it is generated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunBoard {
+    pub difficulty: Difficulty,
+    pub seed: u64,
+    pub generator_version: u32,
+    pub fogged: bool,
+    pub boss: bool,
+}
+
+/// The boards of the run a seed names, in order. Cheap: no board is generated
+/// until [`RunBoard::build`].
+pub fn run_boards(seed: u64, generator_version: u32) -> Result<Vec<RunBoard>, GenerateError> {
+    if !(FIRST_RUN_VERSION..=GENERATOR_VERSION).contains(&generator_version) {
+        return Err(GenerateError::Version(generator_version));
+    }
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    rng.set_stream(BOARD_STREAM);
+    let boards = (1..)
+        .zip(LAYOUT)
+        .map(|(number, (difficulty, fogged))| RunBoard {
+            difficulty,
+            seed: rng.next_u64(),
+            generator_version,
+            fogged,
+            boss: number == RUN_BOARDS,
+        });
+    Ok(boards.collect())
+}
+
+/// A run's board, ready to play.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltBoard {
+    pub puzzle: Puzzle,
+    pub fog: Option<Fog>,
+}
+
+impl BuiltBoard {
+    /// A new game on this board.
+    pub fn game(&self) -> Game {
+        let (board, dominoes) = (self.puzzle.board.clone(), self.puzzle.dominoes.clone());
+        match &self.fog {
+            Some(fog) => Game::fogged(board, dominoes, fog),
+            None => Game::new(board, dominoes),
+        }
+    }
+}
+
+impl RunBoard {
+    /// Generates the board, and its fog if it has any. This runs the solver
+    /// many times, and the boss can take seconds.
+    pub fn build(&self) -> Result<BuiltBoard, GenerateError> {
+        let puzzle = if self.boss {
+            self.boss_puzzle()?
+        } else {
+            generate(self.seed, self.difficulty, self.generator_version)?
+        };
+        // From version 2 logic finishes every board, so a fair fog exists.
+        let fog = if self.fogged { puzzle.fog() } else { None };
+        Ok(BuiltBoard { puzzle, fog })
+    }
+
+    /// The board inside [`BOSS`] for this seed, or for the first seed drawn
+    /// from it that gives one.
+    fn boss_puzzle(&self) -> Result<Puzzle, GenerateError> {
+        let outline = Outline::parse(BOSS).expect("the boss outline can be tiled");
+        let mut rng = ChaCha8Rng::seed_from_u64(self.seed);
+        rng.set_stream(RETRY_STREAM);
+        let mut seed = self.seed;
+        let mut tried = 1;
+        loop {
+            match generate_in(&outline, seed, self.difficulty, self.generator_version) {
+                Err(GenerateError::NoBoard { .. }) if tried < BOSS_SEEDS => {
+                    seed = rng.next_u64();
+                    tried += 1;
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+/// A run being played: its current board and what carries between boards.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     game: Game,
     /// The only domino on the board that is not locked.
     newest: Option<usize>,
     lifts: u32,
+    /// Which board of the run this is, from 1.
+    number: u32,
     end: Option<RunEnd>,
 }
 
 impl Run {
+    /// Starts a run on its first board.
     pub fn new(game: Game) -> Run {
         Run {
             game,
             newest: None,
+            number: 1,
             lifts: STARTING_LIFTS,
             end: None,
         }
@@ -31,6 +166,25 @@ impl Run {
 
     pub fn game(&self) -> &Game {
         &self.game
+    }
+
+    /// Which board this is, from 1 to [`RUN_BOARDS`].
+    pub fn board_number(&self) -> u32 {
+        self.number
+    }
+
+    /// Goes on to the next board once this one is solved, keeping the lifts.
+    pub fn next_board(&mut self, game: Game) -> Result<(), RunError> {
+        if self.end.is_some() {
+            return Err(RunError::Over);
+        }
+        if !self.game.is_solved() {
+            return Err(RunError::NotSolved);
+        }
+        self.game = game;
+        self.newest = None;
+        self.number += 1;
+        Ok(())
     }
 
     pub fn lifts(&self) -> u32 {
@@ -105,6 +259,9 @@ impl Run {
         } else if self.newest == Some(index) {
             self.newest = None;
         }
+        if self.number == RUN_BOARDS && self.game.is_solved() {
+            self.end = Some(RunEnd::Won);
+        }
         Ok(outcome)
     }
 }
@@ -128,13 +285,17 @@ pub enum Outcome {
 pub enum RunEnd {
     GaveUp,
     OutOfLifts,
+    /// The boss was solved.
+    Won,
 }
 
-/// Why a move in a run was refused.
+/// Why a run refused a move or its next board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunError {
     /// The run has ended.
     Over,
+    /// The next board was asked for before this one was solved.
+    NotSolved,
     Move(MoveError),
 }
 
@@ -142,6 +303,7 @@ impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RunError::Over => write!(f, "the run is over"),
+            RunError::NotSolved => write!(f, "this board is not solved yet"),
             RunError::Move(error) => error.fmt(f),
         }
     }

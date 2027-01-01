@@ -3,7 +3,10 @@
 mod common;
 
 use common::{board, tray};
-use engine::{Cell, Game, MoveError, Outcome, Run, RunEnd, RunError, STARTING_LIFTS};
+use engine::{
+    Cell, Difficulty, GENERATOR_VERSION, Game, GenerateError, MoveError, Outcome, Puzzle,
+    RUN_BOARDS, Run, RunBoard, RunEnd, RunError, STARTING_LIFTS, run_boards,
+};
 
 fn cell(row: u8, col: u8) -> Cell {
     Cell { row, col }
@@ -159,4 +162,116 @@ fn a_solved_board_is_frozen() {
     assert_eq!(run.remove(0), Err(RunError::Move(MoveError::Solved)));
     assert_eq!(run.rotate(0), Err(RunError::Move(MoveError::Solved)));
     assert_eq!(run.lifts(), STARTING_LIFTS);
+}
+
+/// A one-domino board, and the move that solves it.
+fn small() -> Game {
+    Game::new(board(&["aa"], &[]), tray("12"))
+}
+
+#[test]
+fn solving_a_board_leads_to_the_next_with_the_same_lifts() {
+    let mut run = two_down();
+    assert_eq!(run.rotate(0), Ok(Outcome::Lifted));
+    assert_eq!(run.next_board(small()), Err(RunError::NotSolved));
+
+    let mut run = Run::new(small());
+    assert_eq!(run.board_number(), 1);
+    run.place(0, cell(0, 0)).expect("fits");
+    assert_eq!(run.end(), None);
+    let board = board(&["aaaa"], &[]);
+    assert_eq!(run.next_board(Game::new(board, tray("12 34"))), Ok(()));
+    assert_eq!(run.board_number(), 2);
+    assert_eq!(run.lifts(), STARTING_LIFTS);
+    assert!(!run.is_locked(0));
+}
+
+#[test]
+fn lifts_spent_on_one_board_stay_spent_on_the_next() {
+    let board = board(&["aaaa"], &[]);
+    let mut run = Run::new(Game::new(board, tray("12 34")));
+    run.place(0, cell(0, 0)).expect("fits");
+    run.place(1, cell(0, 2)).expect("fits");
+    // Solved, so nothing more can move.
+    assert_eq!(run.remove(0), Err(RunError::Move(MoveError::Solved)));
+
+    let mut run = two_down();
+    assert_eq!(run.remove(0), Ok(Outcome::Lifted));
+    assert_eq!(run.remove(1), Ok(Outcome::Free));
+    assert_eq!(run.lifts(), STARTING_LIFTS - 1);
+}
+
+#[test]
+fn solving_the_eighth_board_wins_the_run() {
+    let mut run = Run::new(small());
+    for number in 1..RUN_BOARDS {
+        assert_eq!(run.board_number(), number);
+        run.place(0, cell(0, 0)).expect("fits");
+        assert_eq!(run.end(), None);
+        run.next_board(small()).expect("solved");
+    }
+    run.place(0, cell(0, 0)).expect("fits");
+    assert_eq!(run.end(), Some(RunEnd::Won));
+    assert_eq!(run.next_board(small()), Err(RunError::Over));
+    assert_eq!(run.remove(0), Err(RunError::Over));
+    assert!(!run.give_up());
+}
+
+#[test]
+fn a_run_that_has_ended_has_no_next_board() {
+    let mut run = Run::new(small());
+    run.place(0, cell(0, 0)).expect("fits");
+    assert!(run.give_up());
+    assert_eq!(run.next_board(small()), Err(RunError::Over));
+}
+
+fn plan(seed: u64) -> Vec<RunBoard> {
+    run_boards(seed, GENERATOR_VERSION).expect("a current version")
+}
+
+#[test]
+fn a_run_has_eight_boards_of_rising_difficulty_ending_in_a_boss() {
+    let boards = plan(7);
+    assert_eq!(boards.len(), RUN_BOARDS as usize);
+    let rank: Vec<(u8, bool, bool)> = boards
+        .iter()
+        .map(|b| (b.difficulty as u8, b.boss, b.fogged))
+        .collect();
+    assert!(rank.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+    assert_eq!(boards[0].difficulty, Difficulty::Easy);
+    assert_eq!(boards[7].difficulty, Difficulty::Hard);
+    assert!(boards[7].boss && boards[..7].iter().all(|b| !b.boss));
+    // Some boards have fog, the boss among them, and the first does not.
+    assert!(!boards[0].fogged && boards[7].fogged);
+}
+
+#[test]
+fn the_run_seed_decides_the_boards() {
+    assert_eq!(plan(7), plan(7));
+    let seeds: std::collections::BTreeSet<u64> =
+        (0..50).flat_map(plan).map(|board| board.seed).collect();
+    assert_eq!(seeds.len(), 50 * RUN_BOARDS as usize);
+}
+
+#[test]
+fn a_run_needs_a_generator_that_can_shape_its_boss() {
+    for version in [0, 1, GENERATOR_VERSION + 1] {
+        assert_eq!(run_boards(7, version), Err(GenerateError::Version(version)));
+    }
+}
+
+#[test]
+fn a_built_board_is_fogged_or_not_as_planned_and_the_boss_is_largest() {
+    let boards = plan(7);
+    let built: Vec<_> = boards.iter().map(|b| b.build().expect("builds")).collect();
+    for (planned, built) in boards.iter().zip(&built) {
+        assert_eq!(built.fog.is_some(), planned.fogged);
+        assert_eq!(built.puzzle.difficulty, planned.difficulty);
+        let game = built.game();
+        let hidden = (0..game.board().regions().len()).any(|r| !game.is_revealed(r));
+        assert_eq!(hidden, planned.fogged);
+    }
+    let size = |puzzle: &Puzzle| puzzle.dominoes.len();
+    let boss = size(&built[7].puzzle);
+    assert!(built[..7].iter().all(|b| size(&b.puzzle) < boss));
 }

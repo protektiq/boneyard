@@ -228,7 +228,7 @@ The aim is to match the existing prototype, now in Rust.
 
 **Done when:** tests cover locking, lifting, turning the newest domino for free, and running out.
 
-### [ ] 19. Run structure
+### [x] 19. Run structure
 
 **Build:** a run seed produces eight boards of rising difficulty, some with fog, ending in a boss.
 
@@ -401,3 +401,8 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 18 | A refused move, or one that changes nothing, costs nothing; one that needs a lift with none left ends the run and moves nothing | Only a real lift can end a run |
 | 2026-12-31 | 18 | A run has no undo or reset | Either would take a locked domino back for free |
 | 2026-12-31 | 18 | `Run` holds one board and is not saved; chunk 19 adds the boards, and the first chunk that deals a run in the app saves it | Nothing deals a run yet |
+| 2026-12-31 | 19 | A run is Easy, Easy, Medium, Medium, Medium, Hard, Hard, then a Hard boss; boards 5, 7, and the boss are fogged | Difficulty rises by size and steps, and fog comes in after the basics |
+| 2026-12-31 | 19 | Each board's seed is drawn from the run seed, and a board is built only when asked for | Naming a run is instant, and the page can build one board at a time |
+| 2026-12-31 | 19 | The run boss is a 15-domino ribcage; a seed that gives no board inside it moves to another seed drawn from its own, up to 8 | Larger or wider outlines often gave no board. About 1 seed in 60 needs a second, and that boss takes several seconds to build |
+| 2026-12-31 | 19 | A run's layout and boss outline belong to the generator version | They change what a run seed means |
+| 2026-12-31 | 19 | Lifts carry from board to board, and solving the eighth wins the run | One stock of lifts is what makes the run a run |

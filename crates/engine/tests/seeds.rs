@@ -10,7 +10,9 @@
 
 use std::fmt::Write;
 
-use engine::{Difficulty, GENERATOR_VERSION, Outline, Puzzle, Rule, generate, generate_in};
+use engine::{
+    Difficulty, GENERATOR_VERSION, Outline, Puzzle, Rule, generate, generate_in, run_boards,
+};
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_test::wasm_bindgen_test;
@@ -25,6 +27,20 @@ const STORED_SHAPED: [(u32, &str); 1] = [(2, include_str!("data/seeds_shaped_v2.
 
 /// The regions each board's fog leaves lit.
 const STORED_FOG: [(u32, &str); 1] = [(2, include_str!("data/seeds_fog_v2.txt"))];
+
+/// Every board of a few runs.
+const STORED_RUN: [(u32, &str); 1] = [(2, include_str!("data/seeds_run_v2.txt"))];
+
+/// Seed 26 is one whose boss needs a second seed.
+const RUN_SEEDS: [u64; 7] = [
+    0,
+    1,
+    26,
+    42,
+    u32::MAX as u64 + 1,
+    0x0123_4567_89ab_cdef,
+    u64::MAX,
+];
 
 const SHIP: &str = "
     ....##....
@@ -134,6 +150,26 @@ fn stored_seeds_still_give_the_same_fog() {
                 let fog = generate(seed, difficulty, version).unwrap().fog().unwrap();
                 let mut line = format!("{difficulty:?} {seed} |");
                 for region in fog.lit() {
+                    write!(line, " {region}").unwrap();
+                }
+                assert_eq!(Some(line.as_str()), stored.next());
+            }
+        }
+        assert_eq!(stored.next(), None);
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+fn stored_seeds_still_give_the_same_runs() {
+    assert_eq!(STORED_RUN.last().map(|s| s.0), Some(GENERATOR_VERSION));
+    for (version, stored) in STORED_RUN {
+        let mut stored = stored.lines();
+        for seed in RUN_SEEDS {
+            for board in run_boards(seed, version).unwrap() {
+                let built = board.build().unwrap();
+                let mut line = format!("{seed} | {} |", describe(&built.puzzle));
+                for region in built.fog.iter().flat_map(|fog| fog.lit()) {
                     write!(line, " {region}").unwrap();
                 }
                 assert_eq!(Some(line.as_str()), stored.next());
