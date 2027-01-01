@@ -1,0 +1,351 @@
+//! What the room function does, apart from HTTP. `api/rooms.rs` calls it, and
+//! so do the tests.
+//!
+//! Every move goes through the engine's `Room`. A room is one Redis string, so
+//! reading it is one `GET`, and it is written back only if the string is still
+//! the one that was read.
+
+use std::io::Read;
+use std::time::Duration;
+
+use engine::{
+    Cell, Difficulty, GENERATOR_VERSION, Move, Puzzle, Room, RoomError, RoomReply, generate,
+};
+use redis::aio::{ConnectionManager, ConnectionManagerConfig};
+use redis::{Client, IntoConnectionInfo, RedisError};
+
+/// How long a room is kept after it is made.
+pub const ROOM_SECONDS: u64 = 24 * 60 * 60;
+
+/// The most rooms one network address may make in an hour.
+pub const CREATES_PER_HOUR: u64 = 20;
+
+const WAIT: Duration = Duration::from_secs(5);
+
+/// Where rooms are kept.
+#[derive(Clone)]
+pub struct Store {
+    redis: ConnectionManager,
+}
+
+impl Store {
+    async fn connect(url: &str) -> Result<Store, RedisError> {
+        let info = url.into_connection_info()?;
+        // Otherwise each new connection spends two commands naming itself.
+        let settings = info.redis_settings().clone().set_skip_set_lib_name();
+        let client = Client::open(info.set_redis_settings(settings))?;
+        let config = ConnectionManagerConfig::new()
+            .set_connection_timeout(Some(WAIT))
+            .set_response_timeout(Some(WAIT))
+            .set_number_of_retries(1);
+        let redis = ConnectionManager::new_with_config(client, config).await?;
+        Ok(Store { redis })
+    }
+
+    pub async fn get(&self, id: &str) -> Result<Option<String>, RedisError> {
+        redis::cmd("GET")
+            .arg(key(id))
+            .query_async(&mut self.redis.clone())
+            .await
+    }
+
+    /// Stores a new room. False if the ID is taken.
+    async fn insert(&self, id: &str, text: &str) -> Result<bool, RedisError> {
+        let stored: Option<String> = redis::cmd("SET")
+            .arg(key(id))
+            .arg(text)
+            .arg("NX")
+            .arg("EX")
+            .arg(ROOM_SECONDS)
+            .query_async(&mut self.redis.clone())
+            .await?;
+        Ok(stored.is_some())
+    }
+
+    /// Replaces a room only if it still reads `old`, so that of two changes
+    /// made from the same room only one is kept. The room keeps its expiry.
+    pub async fn swap(&self, id: &str, old: &str, new: &str) -> Result<bool, RedisError> {
+        let swapped: u8 = redis::cmd("EVAL")
+            .arg(
+                "if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end \
+                 redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL') return 1",
+            )
+            .arg(1)
+            .arg(key(id))
+            .arg(old)
+            .arg(new)
+            .query_async(&mut self.redis.clone())
+            .await?;
+        Ok(swapped == 1)
+    }
+
+    /// Counts a room against an address, and returns how many it has made in
+    /// the hour since its first.
+    async fn count_create(&self, address: &str) -> Result<u64, RedisError> {
+        redis::cmd("EVAL")
+            .arg(
+                "local made = redis.call('INCR', KEYS[1]) \
+                 if made == 1 then redis.call('EXPIRE', KEYS[1], 3600) end return made",
+            )
+            .arg(1)
+            .arg(format!("creates:{address}"))
+            .query_async(&mut self.redis.clone())
+            .await
+    }
+}
+
+fn key(id: &str) -> String {
+    format!("room:{id}")
+}
+
+/// The parts of an HTTP request the service reads.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    pub method: &'a str,
+    /// The part of the address after `?`. Every value is a number, a word, or
+    /// hexadecimal, so none needs decoding.
+    pub query: &'a str,
+    /// The seat's secret, sent in a header so that it stays out of logs.
+    pub token: Option<&'a str>,
+    /// Where the request came from, for the rate limit.
+    pub address: &'a str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub status: u16,
+    pub reply: RoomReply,
+}
+
+impl Answer {
+    fn new(status: u16, reply: RoomReply) -> Answer {
+        Answer { status, reply }
+    }
+}
+
+/// An answer that turns a request down. Boxed, since it is the rare case and
+/// an answer is large.
+pub type Refused = Box<Answer>;
+
+pub fn refuse(status: u16, message: impl ToString) -> Refused {
+    let reply = RoomReply {
+        error: Some(message.to_string()),
+        ..RoomReply::default()
+    };
+    Box::new(Answer::new(status, reply))
+}
+
+impl From<RedisError> for Refused {
+    fn from(error: RedisError) -> Refused {
+        eprintln!("redis: {error}");
+        refuse(503, "the room store is unavailable")
+    }
+}
+
+#[derive(Clone)]
+pub struct Service {
+    store: Store,
+}
+
+impl Service {
+    /// Connects to a `redis://`, `rediss://`, or `redis+unix://` address.
+    pub async fn connect(url: &str) -> Result<Service, RedisError> {
+        Ok(Service {
+            store: Store::connect(url).await?,
+        })
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// `GET ?id=&version=` reads. `POST ?action=` creates, joins, or updates.
+    pub async fn handle(&self, request: Request<'_>) -> Answer {
+        let query = Query(request.query);
+        let answer = match (request.method, query.get("action")) {
+            ("GET", _) => self.read(query).await,
+            ("POST", Some("create")) => self.create(query, request.address).await,
+            ("POST", Some("join")) => self.join(query).await,
+            ("POST", Some("update")) => self.update(query, request.token).await,
+            ("POST", _) => Err(refuse(400, "unknown action")),
+            _ => Err(refuse(405, "use GET or POST")),
+        };
+        answer.unwrap_or_else(|refused| *refused)
+    }
+
+    /// A room and the text it was read from.
+    async fn load(&self, id: &str) -> Result<(Room, String), Refused> {
+        let Some(text) = self.store.get(id).await? else {
+            return Err(refuse(404, "there is no such room"));
+        };
+        let room = Room::from_json(&text).map_err(|error| {
+            eprintln!("stored room: {error}");
+            refuse(500, "the room cannot be read")
+        })?;
+        Ok((room, text))
+    }
+
+    async fn read(&self, query: Query<'_>) -> Result<Answer, Refused> {
+        let id = query.id()?;
+        let held: Option<u64> = query.optional("version")?;
+        let (room, _) = self.load(id).await?;
+        let mut reply = RoomReply::default();
+        if held == Some(room.version()) {
+            reply.unchanged = true;
+        } else {
+            reply.room = Some(room.view());
+        }
+        Ok(Answer::new(200, reply))
+    }
+
+    async fn create(&self, query: Query<'_>, address: &str) -> Result<Answer, Refused> {
+        let seed: u64 = query.number("seed")?;
+        let difficulty = match query.get("difficulty") {
+            Some("easy") => Difficulty::Easy,
+            Some("medium") => Difficulty::Medium,
+            Some("hard") => Difficulty::Hard,
+            _ => return Err(refuse(400, "difficulty is easy, medium, or hard")),
+        };
+        let version: u32 = query.number("generator_version")?;
+        if !(1..=GENERATOR_VERSION).contains(&version) {
+            return Err(refuse(400, "unknown generator version"));
+        }
+        // Counted before the board is built, which is the costly part.
+        if self.store.count_create(address).await? > CREATES_PER_HOUR {
+            return Err(refuse(429, "too many new rooms; try again later"));
+        }
+        let puzzle: Puzzle =
+            generate(seed, difficulty, version).map_err(|error| refuse(400, error))?;
+        let (id, token) = (secret()?, secret()?);
+        let room = Room::new(puzzle, token.clone());
+        if !self.store.insert(&id, &room.to_json()).await? {
+            return Err(refuse(500, "could not make a room; try again"));
+        }
+        let reply = RoomReply {
+            id: Some(id),
+            token: Some(token),
+            seat: Some(0),
+            room: Some(room.view()),
+            ..RoomReply::default()
+        };
+        Ok(Answer::new(201, reply))
+    }
+
+    async fn join(&self, query: Query<'_>) -> Result<Answer, Refused> {
+        let id = query.id()?;
+        let token = secret()?;
+        // A move made in the meantime is no reason to turn a player away.
+        for _ in 0..4 {
+            let (mut room, old) = self.load(id).await?;
+            let seat = room
+                .join(token.clone())
+                .map_err(|error| refusal(error, &room))?;
+            if self.store.swap(id, &old, &room.to_json()).await? {
+                let reply = RoomReply {
+                    token: Some(token),
+                    seat: Some(seat),
+                    room: Some(room.view()),
+                    ..RoomReply::default()
+                };
+                return Ok(Answer::new(200, reply));
+            }
+        }
+        Err(refuse(409, "the room is busy; try again"))
+    }
+
+    async fn update(&self, query: Query<'_>, token: Option<&str>) -> Result<Answer, Refused> {
+        let id = query.id()?;
+        let version: u64 = query.number("version")?;
+        let mv = query.mv()?;
+        let (mut room, old) = self.load(id).await?;
+        room.apply(token.unwrap_or_default(), version, mv)
+            .map_err(|error| refusal(error, &room))?;
+        if room.version() != version && !self.store.swap(id, &old, &room.to_json()).await? {
+            // Another change got there between the read and the write.
+            let (now, _) = self.load(id).await?;
+            return Err(refusal(RoomError::Stale, &now));
+        }
+        let reply = RoomReply {
+            room: Some(room.view()),
+            ..RoomReply::default()
+        };
+        Ok(Answer::new(200, reply))
+    }
+}
+
+/// A refused change. One made against an old version gets the room as it is
+/// now, which saves the player a read.
+fn refusal(error: RoomError, room: &Room) -> Refused {
+    let status = match error {
+        RoomError::Full | RoomError::Stale => 409,
+        RoomError::NotSeated => 403,
+        RoomError::Move(_) => 422,
+    };
+    let mut answer = refuse(status, error);
+    if error == RoomError::Stale {
+        answer.reply.room = Some(room.view());
+    }
+    answer
+}
+
+/// 128 random bits as hexadecimal, too many to guess.
+fn secret() -> Result<String, Refused> {
+    let mut bytes = [0; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|error| {
+            eprintln!("random numbers: {error}");
+            refuse(500, "could not make a secret")
+        })?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[derive(Clone, Copy)]
+struct Query<'a>(&'a str);
+
+impl<'a> Query<'a> {
+    fn get(self, name: &str) -> Option<&'a str> {
+        self.0
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find_map(|(key, value)| (key == name).then_some(value))
+    }
+
+    fn optional<T: std::str::FromStr>(self, name: &str) -> Result<Option<T>, Refused> {
+        self.get(name)
+            .map(|value| {
+                value
+                    .parse()
+                    .map_err(|_| refuse(400, format!("{name} is not a number")))
+            })
+            .transpose()
+    }
+
+    fn number<T: std::str::FromStr>(self, name: &str) -> Result<T, Refused> {
+        self.optional(name)?
+            .ok_or_else(|| refuse(400, format!("{name} is missing")))
+    }
+
+    /// A room ID, checked so that nothing else reaches the store as a key.
+    fn id(self) -> Result<&'a str, Refused> {
+        self.get("id")
+            .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .ok_or_else(|| refuse(400, "a room ID is needed"))
+    }
+
+    fn mv(self) -> Result<Move, Refused> {
+        let domino = self.number("domino")?;
+        match self.get("move") {
+            Some("place") => Ok(Move::Place {
+                domino,
+                at: Cell {
+                    row: self.number("row")?,
+                    col: self.number("col")?,
+                },
+            }),
+            Some("remove") => Ok(Move::Remove { domino }),
+            Some("rotate") => Ok(Move::Rotate { domino }),
+            _ => Err(refuse(400, "move is place, remove, or rotate")),
+        }
+    }
+}

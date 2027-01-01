@@ -29,6 +29,8 @@ jobs:
         run: sfw cargo install trunk --version 0.22.3 --locked
       - name: Fetch dependencies
         run: sfw cargo fetch --locked
+      - name: Install Redis, which the room service tests start
+        run: sudo apt-get update && sudo apt-get install --yes redis-server
       - name: Check formatting
         run: cargo fmt --check
       - name: Lint

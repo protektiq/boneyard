@@ -258,7 +258,7 @@ The aim is to match the existing prototype, now in Rust.
 
 Vercel documents WebSockets for Node, Bun, and Python, but not for Rust. With fewer than 10 players, polling once a second is simpler and stays in Rust.
 
-### [ ] 23. Room service
+### [x] 23. Room service
 
 **Build:** Rust functions to create, join, read, and update a room, with rooms stored in Redis for 24 hours. The server applies every move through the engine. Each room has a version number, and an update made against an old version is refused. Reads return "no change" when the version matches. Room IDs are long and random, and creating rooms is rate-limited.
 
@@ -424,3 +424,11 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 22 | When a relaxed rule or a swap leaves more than one answer and logic stalls, the hint gives a placement from one of them; a swap that leaves no answer is pointed at first | A run can make boards the deduction solver was never asked to finish |
 | 2026-12-31 | 22 | In a run each hint costs one lift, and with none left it is refused without ending the run. A hint stays until the board changes; after a reload, asking again costs again | A hint is optional, and keeping it would change the run's save format |
 | 2026-12-31 | 22 | Asking for a hint starts the board's clock | Reading a hint is play |
+| 2027-01-01 | 23 | Add `redis` 1.8.6 to the API package, and `rustls` with `ring` | Owner approved `redis`; it leaves TLS without a cryptography backend, and a connection to Upstash would panic. 2.0 is a release candidate |
+| 2027-01-01 | 23 | A room's rules (seats, version, moves, what players are told) are the engine's `Room`, stored as format version 1; the service is `src/lib.rs`, and `api/rooms.rs` only handles HTTP | Every move goes through the engine, and the service can be tested without HTTP |
+| 2027-01-01 | 23 | A room is one Redis string. A read is a `GET`; a change is written by a script only if the string is still the one that was read | One command per read, and of two changes made at once only one is kept |
+| 2027-01-01 | 23 | Requests are query strings, with the seat's token in an `x-room-token` header; answers are the engine's `RoomReply` | No extra crate to read a request body, and tokens stay out of logged addresses |
+| 2027-01-01 | 23 | A room has two seats, expires 24 hours after it is made, and a player can make 20 an hour from one address | Co-op and head-to-head are for two; updates do not extend a room |
+| 2027-01-01 | 23 | A room is made from a seed, difficulty, and generator version, and players are sent those with the domino positions, not the board or solution | The same seed builds the same board in the browser. Chunk 25 adds adventure boards |
+| 2027-01-01 | 23 | Moves are place, remove, and turn; there is no undo or reset in a room yet | Chunks 25 and 26 decide what two players may take back |
+| 2027-01-01 | 23 | The room tests start their own `redis-server`, which CI installs | They run against real Redis without touching a database anyone else uses |
