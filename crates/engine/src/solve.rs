@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Board, Cell, Domino, Rule};
+use crate::{Board, Cell, Domino, Placement, Rule};
 
 /// The value on every cell of a solved board.
 pub type ValueGrid = BTreeMap<Cell, u8>;
@@ -19,6 +19,31 @@ impl Board {
         if limit > 0 && count.is_multiple_of(2) && dominoes.len() >= count / 2 {
             search.step(count);
         }
+        search.found
+    }
+
+    /// [`Board::solve`] with `placed` already down. Each must be one of the
+    /// dominoes, on two free cells of this board, as a [`crate::Game`] keeps
+    /// them.
+    pub fn solve_from(
+        &self,
+        dominoes: &[Domino],
+        placed: &[Placement],
+        limit: usize,
+    ) -> Vec<ValueGrid> {
+        let mut search = Search::new(self, dominoes, limit);
+        let count = search.cells.len();
+        if limit == 0 || !count.is_multiple_of(2) || dominoes.len() < count / 2 {
+            return search.found;
+        }
+        let mut empty = count;
+        for placement in placed {
+            if !search.set_down(placement) {
+                return search.found;
+            }
+            empty -= 2;
+        }
+        search.step(empty);
         search.found
     }
 }
@@ -221,6 +246,32 @@ impl Search {
                 }
             }
         }
+    }
+
+    /// Puts a domino down for good. False if the tray does not hold it or a
+    /// cell is not free.
+    fn set_down(&mut self, placement: &Placement) -> bool {
+        let (x, y) = (placement.domino().first(), placement.domino().second());
+        let (low, high) = (usize::from(x.min(y)), usize::from(x.max(y)));
+        if self.tray[low][high] == 0 {
+            return false;
+        }
+        let halves = placement.halves();
+        let free = halves.map(|(cell, value)| {
+            let found = self.cells.binary_search(&cell).ok();
+            found
+                .filter(|&at| self.values[at].is_none())
+                .map(|at| (at, value))
+        });
+        let [Some((a, x)), Some((b, y))] = free else {
+            return false;
+        };
+        self.tray[low][high] -= 1;
+        self.spare[low] -= 1;
+        self.spare[high] -= 1;
+        self.cover(a, x);
+        self.cover(b, y);
+        true
     }
 
     /// Tries one domino one way round, then lifts it again.

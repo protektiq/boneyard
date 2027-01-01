@@ -4,6 +4,7 @@ mod app;
 mod clock;
 mod deal;
 mod draw;
+mod hint;
 mod map;
 mod play;
 mod run_start;

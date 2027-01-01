@@ -12,12 +12,14 @@ use leptos::wasm_bindgen::closure::Closure;
 use leptos::web_sys::js_sys::{Date, Function, Reflect};
 use leptos::web_sys::{Element, HtmlElement};
 
+mod hinting;
 mod play;
 mod run;
 
 pub use play::Play;
 pub use run::RunActions;
 
+use hinting::{HintButton, HintPanel, Shown};
 use play::{Made, Move};
 use run::{Choice, Outcome, Powers, RunBar};
 
@@ -92,6 +94,8 @@ struct Table {
     saved_second: StoredValue<u64>,
     drag: RwSignal<Option<Drag>>,
     said: RwSignal<String>,
+    /// The hint on show, until the board changes.
+    hint: RwSignal<Option<Shown>>,
     root: NodeRef<leptos::html::Div>,
     board: NodeRef<leptos::html::Div>,
     cols: u16,
@@ -191,6 +195,7 @@ impl Table {
         }
         self.said.set(said);
         self.armed.set(None);
+        self.hint.set(None);
         self.play.set(next);
         self.started.set(true);
         self.sync();
@@ -219,6 +224,7 @@ impl Table {
         };
         if self.drag.get_untracked().is_none() && next.undo() {
             self.said.set("Move undone".to_string());
+            self.hint.set(None);
             self.play.set(Play::Free(next));
             self.sync();
             self.save();
@@ -238,6 +244,7 @@ impl Table {
             self.clock.set(Clock::default());
         }
         self.said.set("Every domino is in the tray".to_string());
+        self.hint.set(None);
         self.play.set(Play::Free(next));
         self.sync();
         self.save();
@@ -554,6 +561,7 @@ pub fn PlayTable(
         saved_second: StoredValue::new(elapsed_ms / 1000),
         drag: RwSignal::new(None),
         said: RwSignal::new(String::new()),
+        hint: RwSignal::new(None),
         root: NodeRef::new(),
         board: NodeRef::new(),
         cols,
@@ -588,6 +596,12 @@ pub fn PlayTable(
             let tone = region.rule.map(|_| TONE_CLASSES[tone]);
             region.cells.iter().map(move |&cell| {
                 let landing = move || table.landing().is_some_and(|on| on.contains(&cell));
+                let mark = move || {
+                    let (x, y) = (u32::from(cell.col) * 100 + 7, u32::from(cell.row) * 100 + 7);
+                    table.mark(cell).map(|class| {
+                        view! { <rect class=class x=x y=y width="86" height="86"/> }
+                    })
+                };
                 let (x, y) = (u32::from(cell.col) * 100, u32::from(cell.row) * 100);
                 let mist = move || {
                     (was_fogged && revealed.get())
@@ -612,6 +626,7 @@ pub fn PlayTable(
                         height="100"
                     />
                     {mist}
+                    {mark}
                 }
             })
         })
@@ -759,7 +774,9 @@ pub fn PlayTable(
                         .into_any()
                 }
             }}
+            <HintButton table in_run=run.is_some()/>
         </div>
+        <HintPanel table/>
         <p class="message" class:solved=move || table.solved() role="status">
             {move || table.message()}
         </p>
@@ -828,7 +845,7 @@ pub fn PlayTable(
         <p class="help">
             "Drag a domino onto the board. Click it to turn it clockwise. "
             "Keyboard: Tab to a domino, Enter to turn it, arrow keys to place or move it, "
-            "Delete to send it back."
+            "Delete to send it back. Hint explains the next step."
             {run
                 .is_some()
                 .then_some(
@@ -872,6 +889,7 @@ fn Piece(table: Table, index: usize) -> impl IntoView {
             class:upright=move || quarter_turns(facing()) % 2 == 1
             class:held=held
             class:locked=locked
+            class:wrong=move || table.is_wrong(index)
             data-domino=index
             data-facing=move || facing_name(facing())
             data-row=move || corner().map(|(first, _)| first.row)

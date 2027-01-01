@@ -506,6 +506,43 @@ button[aria-disabled="true"] {
   stroke-dasharray: 6 4;
 }
 
+/* A hint: a solid pencil frame on the cells it speaks of, and a dashed one on
+   the region whose rule it reads. */
+.hint-cell,
+.hint-region {
+  fill: none;
+  stroke: var(--ink);
+  pointer-events: none;
+}
+
+.hint-cell {
+  stroke-width: 9;
+}
+
+.hint-region {
+  stroke-width: 3;
+  stroke-dasharray: 8 6;
+}
+
+.bone.wrong .domino rect {
+  stroke: var(--magenta);
+  stroke-width: 12;
+}
+
+.hint-panel p {
+  margin: 0;
+}
+
+.hint-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  font: 14px var(--mono);
+}
+
 .table {
   -webkit-user-select: none;
   user-select: none;

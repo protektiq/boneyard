@@ -18,8 +18,8 @@ use rand_chacha::rand_core::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Cell, Difficulty, Domino, Fog, GENERATOR_VERSION, Game, GenerateError, MoveError, Outline,
-    Puzzle, SavedGame, generate, generate_in,
+    Cell, Difficulty, Domino, Fog, GENERATOR_VERSION, Game, GenerateError, Hint, MoveError,
+    Outline, Puzzle, SavedGame, generate, generate_in,
 };
 
 pub use powers::{GAINED_LIFTS, Half, OFFERED, POWERS, Power, PowerError, power_offer};
@@ -272,6 +272,42 @@ impl Run {
         self.act(index, |game| game.remove(index))
     }
 
+    /// [`Game::hint`] at the cost of a lift. With none left it is refused, and
+    /// the run goes on. A swap that has left no answer is pointed at first.
+    pub fn hint(&mut self) -> Result<Hint, RunError> {
+        if self.end.is_some() {
+            return Err(RunError::Over);
+        }
+        if self.game.is_solved() {
+            return Err(RunError::Move(MoveError::Solved));
+        }
+        let left = self.lifts.checked_sub(1).ok_or(RunError::NoLifts)?;
+        let hint = self.bad_swap().map(Hint::SwapBack);
+        let hint = hint.or_else(|| self.game.hint()).ok_or(RunError::NoHint)?;
+        self.lifts = left;
+        Ok(hint)
+    }
+
+    /// The swapped domino to turn back, if the board has no answer as the
+    /// dominoes now are: one that is enough by itself, or else the first.
+    fn bad_swap(&self) -> Option<usize> {
+        let answers = |dominoes: &[Domino]| {
+            let board = self.game.board();
+            !board.solve(dominoes, 1).is_empty()
+        };
+        if answers(self.game.dominoes()) {
+            return None;
+        }
+        let enough = self.swapped.iter().find(|&(&index, &old)| {
+            let mut dominoes = self.game.dominoes().to_vec();
+            dominoes[index] = old;
+            answers(&dominoes)
+        });
+        enough
+            .map(|(&index, _)| index)
+            .or_else(|| self.swapped.keys().next().copied())
+    }
+
     /// Ends the run. Returns false if it had already ended.
     pub fn give_up(&mut self) -> bool {
         if self.end.is_some() {
@@ -360,6 +396,10 @@ pub enum RunError {
     NotSolved,
     /// The next board was asked for before a power was chosen.
     NotChosen,
+    /// A hint costs a lift, and none is left.
+    NoLifts,
+    /// There is nothing to say about this board.
+    NoHint,
     /// That power is not one of those on offer.
     NotOffered,
     NotHeld(Power),
@@ -373,6 +413,8 @@ impl fmt::Display for RunError {
             RunError::Over => write!(f, "the run is over"),
             RunError::NotSolved => write!(f, "this board is not solved yet"),
             RunError::NotChosen => write!(f, "choose a power first"),
+            RunError::NoLifts => write!(f, "a hint costs a lift, and none is left"),
+            RunError::NoHint => write!(f, "there is no hint for this board"),
             RunError::NotOffered => write!(f, "that power is not on offer"),
             RunError::NotHeld(_) => write!(f, "you do not have that power"),
             RunError::Power(error) => error.fmt(f),

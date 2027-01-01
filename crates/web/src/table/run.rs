@@ -71,6 +71,7 @@ impl Table {
         let revealed = self.uncovered(next.game());
         self.said.set(done.to_string() + &revealed);
         self.armed.set(None);
+        self.hint.set(None);
         self.play.set(next);
         self.sync();
         self.save();

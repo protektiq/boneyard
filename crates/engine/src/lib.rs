@@ -7,6 +7,7 @@ mod domino;
 mod fog;
 mod game;
 mod generate;
+mod hint;
 mod history;
 mod json;
 mod run;
@@ -22,6 +23,7 @@ pub use domino::{Domino, DominoError, Placement, PlacementError};
 pub use fog::{Fog, FogError};
 pub use game::{Direction, Game, MoveError};
 pub use generate::{Difficulty, GENERATOR_VERSION, GenerateError, Puzzle, generate, generate_in};
+pub use hint::Hint;
 pub use history::History;
 pub use json::{FORMAT_VERSION, JsonError};
 pub use run::{

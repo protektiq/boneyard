@@ -246,7 +246,7 @@ The aim is to match the existing prototype, now in Rust.
 
 **Done when:** a browser test plays a short test run to a win, and another plays one to a loss.
 
-### [ ] 22. Hints that explain
+### [x] 22. Hints that explain
 
 **Build:** a hint button that shows the next deduction in words and highlights the cells, using the steps from chunk 7. In a run, a hint costs one lift.
 
@@ -419,3 +419,8 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 21 | The choice and the result show above the board, on the same page; the start screen is its own. A diamond marks a locked domino | The solved or lost board stays in view, and a lift is never spent without warning |
 | 2026-12-31 | 21 | A run cannot be restarted while one is going; giving up takes two presses | A stray press must not throw a run away |
 | 2026-12-31 | 21 | Fixed a stylesheet rule that drew upright dominoes on the board at half size and could scroll a 360 px page sideways; tags below 600 px are now 17 px tall, so they still clear the full-size pips | Found while checking the run screens |
+| 2026-12-31 | 22 | A mistake is a placed domino that no solution keeps, found with the exact solver. The hint names one whose lifting is enough, or else one wrong by itself, and says nothing about why | Any arrangement that solves the board counts, so the generator's own solution cannot judge; a domino already shows every rule it touches |
+| 2026-12-31 | 22 | A hint is the chain of steps to the next placement, trimmed to those it rests on, and paged one sentence at a time. It reads only rules that show | Many steps change nothing on the board, so one step alone would repeat itself forever |
+| 2026-12-31 | 22 | When a relaxed rule or a swap leaves more than one answer and logic stalls, the hint gives a placement from one of them; a swap that leaves no answer is pointed at first | A run can make boards the deduction solver was never asked to finish |
+| 2026-12-31 | 22 | In a run each hint costs one lift, and with none left it is refused without ending the run. A hint stays until the board changes; after a reload, asking again costs again | A hint is optional, and keeping it would change the run's save format |
+| 2026-12-31 | 22 | Asking for a hint starts the board's clock | Reading a hint is play |

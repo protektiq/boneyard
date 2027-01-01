@@ -78,6 +78,48 @@ impl Board {
         self.run(dominoes, hardest, Some(fog)).0
     }
 
+    /// The steps from a board with `placed` down to the next one that says
+    /// where a domino goes, reading only the `visible` rules, leaving out any
+    /// that the last one does not rest on. It ends early if logic stalls. The placements must be ones some solution has.
+    pub(crate) fn deduce_from(
+        &self,
+        dominoes: &[Domino],
+        placed: &[Placement],
+        visible: &[bool],
+    ) -> Vec<Step> {
+        let layout = Layout::new(self);
+        let mut state = State::new(&layout, dominoes);
+        state.visible = visible.to_vec();
+        for &placement in placed {
+            state.apply(&layout, Conclusion::Place(placement));
+        }
+        let start = state.clone();
+        let mut steps = Vec::new();
+        while !state.broken(&layout) && !state.finished() {
+            let step = state
+                .next_step(&layout, Technique::TrayCount)
+                .or_else(|| state.contradiction(&layout));
+            let Some(step) = step else { break };
+            steps.push(step);
+            if matches!(
+                step.conclusion,
+                Conclusion::Place(_) | Conclusion::Together(..)
+            ) {
+                break;
+            }
+            state.apply(&layout, step.conclusion);
+        }
+        // Latest first, drop each step that the rest still follow without.
+        for drop in (0..steps.len().saturating_sub(1)).rev() {
+            let mut fewer = steps.clone();
+            fewer.remove(drop);
+            if start.replays(&layout, &fewer) {
+                steps = fewer;
+            }
+        }
+        steps
+    }
+
     /// [`Board::deduce`], with the cells it could not place a domino on.
     pub(crate) fn deduce_to_the_end(
         &self,
@@ -524,26 +566,129 @@ impl State {
         None
     }
 
+    /// Whether each step still follows when taken in order from here.
+    fn replays(&self, layout: &Layout, steps: &[Step]) -> bool {
+        let mut state = self.clone();
+        steps.iter().all(|&step| {
+            let follows = state.follows(layout, step);
+            if follows {
+                state.apply(layout, step.conclusion);
+            }
+            follows
+        })
+    }
+
+    /// Whether the step's technique still reaches its conclusion from here.
+    fn follows(&self, layout: &Layout, step: Step) -> bool {
+        let number = |cell: Cell| layout.cells.binary_search(&cell).ok();
+        let edge_of = |a: Cell, b: Cell| {
+            let (a, b) = (number(a)?, number(b)?);
+            let ends = (a.min(b), a.max(b));
+            layout.edges.iter().position(|&edge| edge == ends)
+        };
+        let live = |cell: usize| -> Vec<usize> {
+            let edges = layout.edges_at[cell].iter().copied();
+            edges.filter(|&edge| self.open[edge] != 0).collect()
+        };
+        match (step.technique, step.conclusion) {
+            (technique, Conclusion::Place(placement)) => {
+                let [(a, x), (b, y)] = placement.halves();
+                let (Some(edge), Some(at)) = (edge_of(a, b), number(a)) else {
+                    return false;
+                };
+                let here = if layout.edges[edge].0 == at {
+                    pair(x, y)
+                } else {
+                    pair(y, x)
+                };
+                if technique == Technique::OnlyFit {
+                    let (a, b) = layout.edges[edge];
+                    self.open[edge] == here && [a, b].iter().any(|&cell| live(cell) == [edge])
+                } else {
+                    let either = pair(x, y) | pair(y, x);
+                    self.only_edge(x, y) == Some(edge) && self.open[edge] & either == here
+                }
+            }
+            (Technique::OnlyFit, Conclusion::Separate(a, b)) => {
+                let (Some(cut), Some(a), Some(b)) = (edge_of(a, b), number(a), number(b)) else {
+                    return false;
+                };
+                // One end is the only partner of some other cell.
+                [a, b].iter().any(|&partner| {
+                    layout.edges_at[partner].iter().any(|&edge| {
+                        let (p, q) = layout.edges[edge];
+                        let cell = if p == partner { q } else { p };
+                        edge != cut && self.values[cell].is_none() && live(cell) == [edge]
+                    })
+                })
+            }
+            (_, Conclusion::Separate(a, b)) => {
+                let (Some(a), Some(b)) = (number(a), number(b)) else {
+                    return false;
+                };
+                self.strands(layout, a, b)
+            }
+            (technique, Conclusion::RuleOut { cell, values }) => {
+                let (Some(cell), Some(region)) = (number(cell), step.region) else {
+                    return false;
+                };
+                let domains: Vec<u8> = (0..layout.cells.len())
+                    .map(|cell| self.domain(layout, cell))
+                    .collect();
+                let spare = (technique == Technique::TrayCount).then(|| self.spare());
+                let area = &layout.areas[region];
+                (0..7u8)
+                    .filter(|&value| values & domains[cell] & (1 << value) != 0)
+                    .all(|value| !self.supports(area, &domains, Some((cell, value)), spare))
+            }
+            (_, Conclusion::Together(domino, a, b)) => {
+                let only = self.only_edge(domino.first(), domino.second());
+                only.is_some() && only == edge_of(a, b)
+            }
+            (_, Conclusion::Not(placement)) => self.dead_end(layout, placement),
+        }
+    }
+
+    /// The one edge this domino, the only one of its kind left, can go on.
+    fn only_edge(&self, x: u8, y: u8) -> Option<usize> {
+        if !self.exact || self.tray[usize::from(x.min(y))][usize::from(x.max(y))] != 1 {
+            return None;
+        }
+        let either = pair(x, y) | pair(y, x);
+        let mut spots = (0..self.open.len()).filter(|&edge| self.open[edge] & either != 0);
+        match (spots.next(), spots.next()) {
+            (Some(edge), None) => Some(edge),
+            _ => None,
+        }
+    }
+
+    /// Whether easier steps show that no solution has this placement.
+    fn dead_end(&self, layout: &Layout, placement: Placement) -> bool {
+        let mut supposed = self.clone();
+        supposed.apply(layout, Conclusion::Place(placement));
+        loop {
+            if supposed.broken(layout) {
+                return true;
+            }
+            let Some(step) = supposed.next_step(layout, Technique::TrayCount) else {
+                return false;
+            };
+            supposed.apply(layout, step.conclusion);
+        }
+    }
+
     /// Supposes each placement in turn, and reports the first that easier steps
     /// show to be impossible.
     fn contradiction(&self, layout: &Layout) -> Option<Step> {
         for edge in 0..self.open.len() {
             for (x, y) in pairs_in(self.open[edge]) {
                 let placement = self.placement(layout, edge, x, y);
-                let mut supposed = self.clone();
-                supposed.apply(layout, Conclusion::Place(placement));
-                loop {
-                    if supposed.broken(layout) {
-                        return Some(Step {
-                            technique: Technique::Contradiction,
-                            region: None,
-                            conclusion: Conclusion::Not(placement),
-                        });
-                    }
-                    let Some(step) = supposed.next_step(layout, Technique::TrayCount) else {
-                        break;
-                    };
-                    supposed.apply(layout, step.conclusion);
+                if self.dead_end(layout, placement) {
+                    return Some(Step {
+                        technique: Technique::Contradiction,
+                        region: None,
+                        conclusion: Conclusion::Not(placement),
+                    });
                 }
             }
         }
@@ -696,5 +841,33 @@ impl Tally {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Difficulty, GENERATOR_VERSION, generate};
+
+    /// The check used to shorten a hint agrees with the steps as they are
+    /// found, whatever their kind.
+    #[test]
+    fn every_step_follows_from_where_it_was_found() {
+        for difficulty in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard] {
+            for seed in 0..60 {
+                let puzzle = generate(seed, difficulty, GENERATOR_VERSION).expect("a board");
+                let (_, hardest) = difficulty.steps();
+                let deduction = puzzle.board.deduce(&puzzle.dominoes, hardest);
+                let layout = Layout::new(&puzzle.board);
+                let mut state = State::new(&layout, &puzzle.dominoes);
+                for step in deduction.steps {
+                    assert!(
+                        state.follows(&layout, step),
+                        "{difficulty:?} seed {seed}: {step:?}"
+                    );
+                    state.apply(&layout, step.conclusion);
+                }
+            }
+        }
     }
 }

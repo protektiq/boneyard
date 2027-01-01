@@ -1,7 +1,7 @@
 //! What is being played on the table: a board of its own, which can be undone,
 //! or the current board of a run, where moves cost lifts.
 
-use engine::{Cell, Game, History, Outcome, Run};
+use engine::{Cell, Game, Hint, History, Outcome, Run};
 
 #[derive(Clone)]
 pub enum Play {
@@ -42,6 +42,23 @@ impl Play {
 
     pub fn is_locked(&self, index: usize) -> bool {
         matches!(self, Play::Run(run) if run.is_locked(index))
+    }
+
+    /// The engine's hint. In a run it costs a lift, and a refusal says why.
+    pub fn hint(&mut self) -> Result<Hint, String> {
+        match self {
+            Play::Free(history) => history
+                .game()
+                .hint()
+                .ok_or_else(|| "There is no hint for this board".to_string()),
+            Play::Run(run) => run.hint().map_err(|error| {
+                let words = error.to_string();
+                // Refusals are lower case, to go inside a sentence.
+                let mut letters = words.chars();
+                let first = letters.next().map(|letter| letter.to_ascii_uppercase());
+                first.into_iter().chain(letters).collect()
+            }),
+        }
     }
 
     /// Makes the move, if the engine allows it and it changes something.
