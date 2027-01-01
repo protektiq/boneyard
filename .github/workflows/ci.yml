@@ -25,6 +25,8 @@ jobs:
         run: sfw cargo install cargo-deny --version 0.22.3 --locked
       - name: Install the WebAssembly test runner from crates.io
         run: sfw cargo install wasm-bindgen-cli --version 0.2.132 --locked
+      - name: Install Trunk from crates.io
+        run: sfw cargo install trunk --version 0.22.3 --locked
       - name: Fetch dependencies
         run: sfw cargo fetch --locked
       - name: Check formatting
@@ -41,7 +43,9 @@ jobs:
         run: cargo test --locked --release -p engine --target wasm32-unknown-unknown --test speed --no-run
       - name: Time Hard boards in WebAssembly
         run: timeout 200 cargo test --locked --release -p engine --target wasm32-unknown-unknown --test speed
-      - name: Lay the page out in Chrome
+      - name: Build the site for the browser tests
+        run: trunk build --release --offline=true --dist crates/web/site --public-url /site/ crates/web/index.html
+      - name: Test the page in Chrome
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --locked -p web --target wasm32-unknown-unknown
       - name: Build for WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown -p web

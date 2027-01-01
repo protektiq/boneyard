@@ -1,0 +1,183 @@
+//! Getting boards: a Web Worker generates them, so the page never waits, and
+//! one of each difficulty is kept ready.
+
+use engine::{Difficulty, GENERATOR_VERSION, Puzzle, generate};
+use leptos::wasm_bindgen::closure::Closure;
+use leptos::wasm_bindgen::{JsCast, JsValue};
+use leptos::web_sys::js_sys::{Array, Function, Reflect, global};
+
+pub const LEVELS: [Difficulty; 3] = [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard];
+
+/// What the worker says once it is listening. Anything sent to it before that
+/// would be lost.
+const READY: &str = "ready";
+
+pub fn name(level: Difficulty) -> &'static str {
+    match level {
+        Difficulty::Easy => "Easy",
+        Difficulty::Medium => "Medium",
+        Difficulty::Hard => "Hard",
+    }
+}
+
+/// Asks for a board.
+fn request(level: Difficulty, seed: u64) -> String {
+    format!("{} {seed}", name(level))
+}
+
+/// The board a request asks for, as text.
+fn answer(request: &str) -> Option<String> {
+    let (level, seed) = request.split_once(' ')?;
+    let level = LEVELS.into_iter().find(|&known| name(known) == level)?;
+    let puzzle = generate(seed.parse().ok()?, level, GENERATOR_VERSION).ok()?;
+    Some(puzzle.to_json())
+}
+
+/// The boards in hand. One board of each difficulty is always either here or
+/// on its way, so each board taken from here must be asked for again.
+#[derive(Default)]
+pub struct Pool {
+    ready: [Option<Puzzle>; 3],
+    wanted: Option<Difficulty>,
+}
+
+impl Pool {
+    /// The difficulty a player is waiting for.
+    pub fn wanted(&self) -> Option<Difficulty> {
+        self.wanted
+    }
+
+    /// A player asks for a board. Returns it if one is ready, and otherwise
+    /// remembers to hand over the next one.
+    pub fn take(&mut self, level: Difficulty) -> Option<Puzzle> {
+        let ready = self.ready[level as usize].take();
+        self.wanted = ready.is_none().then_some(level);
+        ready
+    }
+
+    /// A board has been made. Returns it if a player is waiting for it, and
+    /// otherwise keeps it.
+    pub fn arrived(&mut self, puzzle: Puzzle) -> Option<Puzzle> {
+        let level = puzzle.difficulty;
+        if self.wanted == Some(level) {
+            self.wanted = None;
+            return Some(puzzle);
+        }
+        self.ready[level as usize] = Some(puzzle);
+        None
+    }
+}
+
+/// What the page hears from its worker.
+pub enum News {
+    Ready,
+    Board(Puzzle),
+    /// The worker cannot be used.
+    Failed,
+}
+
+/// The page's end of the worker. It is read and called by name, so that
+/// `web-sys` need not be a direct dependency.
+#[derive(Clone)]
+pub struct Worker(JsValue);
+
+fn set(on: &JsValue, name: &str, value: &JsValue) -> bool {
+    Reflect::set(on, &name.into(), value).unwrap_or(false)
+}
+
+fn post(on: &JsValue, message: &str) -> bool {
+    let send = Reflect::get(on, &"postMessage".into()).ok();
+    send.and_then(|send| send.dyn_into::<Function>().ok())
+        .is_some_and(|send| send.call1(on, &message.into()).is_ok())
+}
+
+fn text_of(event: &JsValue) -> Option<String> {
+    Reflect::get(event, &"data".into()).ok()?.as_string()
+}
+
+impl Worker {
+    /// Starts the worker script at `url`. The page keeps it for as long as it
+    /// is open, so its listeners are never dropped.
+    pub fn start(url: &str, hear: impl Fn(News) + Clone + 'static) -> Option<Worker> {
+        let class = Reflect::get(&global(), &"Worker".into()).ok()?;
+        let class = class.dyn_into::<Function>().ok()?;
+        let worker = Reflect::construct(&class, &Array::of1(&url.into())).ok()?;
+
+        let failed = hear.clone();
+        let onerror = Closure::<dyn Fn(JsValue)>::new(move |_| failed(News::Failed));
+        let onmessage = Closure::<dyn Fn(JsValue)>::new(move |event| {
+            hear(match text_of(&event) {
+                Some(text) if text == READY => News::Ready,
+                Some(text) => Puzzle::from_json(&text).map_or(News::Failed, News::Board),
+                None => News::Failed,
+            });
+        });
+        set(&worker, "onerror", &onerror.into_js_value());
+        set(&worker, "onmessage", &onmessage.into_js_value());
+        Some(Worker(worker))
+    }
+
+    pub fn ask(&self, level: Difficulty, seed: u64) {
+        // A worker that cannot be reached reports it through `onerror`.
+        post(&self.0, &request(level, seed));
+    }
+}
+
+/// The worker's side: answer each request with a board.
+pub fn serve() {
+    let scope: JsValue = global().into();
+    let reply = scope.clone();
+    let onmessage = Closure::<dyn Fn(JsValue)>::new(move |event| {
+        if let Some(board) = text_of(&event).and_then(|request| answer(&request)) {
+            post(&reply, &board);
+        }
+    });
+    set(&scope, "onmessage", &onmessage.into_js_value());
+    post(&scope, READY);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn puzzle(level: Difficulty, seed: u64) -> Puzzle {
+        generate(seed, level, GENERATOR_VERSION).expect("a board")
+    }
+
+    #[test]
+    fn a_request_is_answered_with_that_board() {
+        for level in LEVELS {
+            let text = answer(&request(level, u64::MAX)).expect("an answer");
+            assert_eq!(Puzzle::from_json(&text), Ok(puzzle(level, u64::MAX)));
+        }
+        for bad in ["", "Easy", "Easy x", "Fiendish 1"] {
+            assert_eq!(answer(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_ready_board_is_taken_once() {
+        let mut pool = Pool::default();
+        assert_eq!(pool.arrived(puzzle(Difficulty::Easy, 1)), None);
+        assert_eq!(
+            pool.take(Difficulty::Easy),
+            Some(puzzle(Difficulty::Easy, 1))
+        );
+        assert_eq!(pool.wanted(), None);
+        assert_eq!(pool.take(Difficulty::Easy), None);
+        assert_eq!(pool.wanted(), Some(Difficulty::Easy));
+    }
+
+    #[test]
+    fn a_waiting_player_gets_the_board_they_asked_for_last() {
+        let mut pool = Pool::default();
+        assert_eq!(pool.take(Difficulty::Hard), None);
+        assert_eq!(pool.take(Difficulty::Medium), None);
+        // Hard is no longer wanted, so it is kept.
+        assert_eq!(pool.arrived(puzzle(Difficulty::Hard, 1)), None);
+        let medium = puzzle(Difficulty::Medium, 1);
+        assert_eq!(pool.arrived(medium.clone()), Some(medium));
+        assert_eq!(pool.wanted(), None);
+        assert!(pool.take(Difficulty::Hard).is_some());
+    }
+}

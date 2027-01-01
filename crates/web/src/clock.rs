@@ -9,6 +9,14 @@ pub struct Clock {
 }
 
 impl Clock {
+    /// A paused clock that has already counted this long.
+    pub fn resumed(millis: f64) -> Clock {
+        Clock {
+            banked: millis,
+            since: None,
+        }
+    }
+
     /// Starts or pauses the clock. Saying again what it is already doing
     /// changes nothing.
     pub fn set_running(&mut self, running: bool, now: f64) {

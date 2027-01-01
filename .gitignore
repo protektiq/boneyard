@@ -3,3 +3,5 @@ dist/
 .vercel/
 .env*
 .vercel
+# The site as the browser tests load it.
+crates/web/site/

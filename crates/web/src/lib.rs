@@ -2,11 +2,14 @@
 
 mod app;
 mod clock;
+mod deal;
 mod draw;
 mod play;
+mod store;
 mod table;
 
-pub use app::App;
+pub use app::{App, random_seed};
+pub use deal::serve;
 pub use play::arrow_target;
 
 /// The stylesheet Trunk links into the page, for tests that build their own.

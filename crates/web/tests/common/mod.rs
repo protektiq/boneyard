@@ -1,5 +1,14 @@
 //! Mounts the app in a frame and reads it back.
 
+// Each test file uses its own part of this.
+#![allow(dead_code)]
+
+use std::cell::{Cell, RefCell};
+use std::future::poll_fn;
+use std::rc::Rc;
+use std::task::{Poll, Waker};
+use std::time::Duration;
+
 use engine::Difficulty;
 use leptos::prelude::*;
 use leptos::wasm_bindgen::{JsCast, JsValue};
@@ -31,8 +40,39 @@ pub fn rect(element: &JsValue) -> JsValue {
     call(element, "getBoundingClientRect", &[])
 }
 
-/// Mounts the app in a new frame of that width.
+/// The page's own storage, where the app keeps the game.
+pub fn storage() -> JsValue {
+    get(&js_sys::global(), "localStorage")
+}
+
+/// Waits, so timers and other events can run.
+pub async fn sleep(millis: u64) {
+    let done = Rc::new(Cell::new(false));
+    let waker = Rc::new(RefCell::new(None::<Waker>));
+    let (fired, wake) = (done.clone(), waker.clone());
+    set_timeout(
+        move || {
+            fired.set(true);
+            if let Some(waker) = wake.borrow_mut().take() {
+                waker.wake();
+            }
+        },
+        Duration::from_millis(millis),
+    );
+    poll_fn(|context| {
+        if done.get() {
+            Poll::Ready(())
+        } else {
+            *waker.borrow_mut() = Some(context.waker().clone());
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// Mounts the app in a new frame of that width, with nothing saved.
 pub fn open(width: u32, difficulty: Difficulty, seed: u64) -> (Element, JsValue, impl Sized) {
+    call(&storage(), "clear", &[]);
     let frame: Element = document().create_element("iframe").expect("iframe");
     let style = format!("width:{width}px;height:2000px;border:0");
     frame.set_attribute("style", &style).expect("style");

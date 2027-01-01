@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use engine::{Cell, Direction, Domino, Game, History, MoveError, Puzzle, RegionStatus};
+use engine::{Cell, Direction, Domino, Game, History, MoveError, Puzzle, RegionStatus, SavedGame};
 use leptos::ev::{KeyboardEvent, MouseEvent, PointerEvent};
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
@@ -13,6 +13,7 @@ use leptos::web_sys::{Element, HtmlElement};
 use crate::clock::{self, Clock};
 use crate::draw;
 use crate::play::{aim, arrow_target, covered};
+use crate::store;
 
 /// How far, in pixels, a pointer travels before a press becomes a drag.
 const SLOP: f64 = 6.0;
@@ -58,12 +59,15 @@ struct Drag {
 
 #[derive(Clone, Copy)]
 struct Table {
+    puzzle: StoredValue<Puzzle>,
     history: RwSignal<History>,
     /// Whether a move has been made, which is what starts the clock.
     started: RwSignal<bool>,
     clock: RwSignal<Clock>,
     /// The time on the clock, as last read.
     elapsed: RwSignal<f64>,
+    /// The whole second on the clock when the game was last saved.
+    saved_second: StoredValue<u64>,
     drag: RwSignal<Option<Drag>>,
     said: RwSignal<String>,
     root: NodeRef<leptos::html::Div>,
@@ -101,6 +105,26 @@ impl Table {
         self.elapsed.set(clock.elapsed(now));
     }
 
+    /// Writes the game to browser storage.
+    fn save(self) {
+        let elapsed = self.clock.get_untracked().elapsed(Date::now()) as u64;
+        self.saved_second.set_value(elapsed / 1000);
+        store::save(&SavedGame {
+            puzzle: self.puzzle.get_value(),
+            history: self.history.get_untracked(),
+            started: self.started.get_untracked(),
+            elapsed_ms: elapsed,
+        });
+    }
+
+    /// Reads the clock, and saves it each time it reaches a new second.
+    fn tick(self) {
+        self.sync();
+        if (self.elapsed.get_untracked() / 1000.0) as u64 != self.saved_second.get_value() {
+            self.save();
+        }
+    }
+
     /// Makes a move, if the engine allows it. A domino that changes between
     /// tray and board gets a new button, so focus is put back on it.
     fn act(self, index: usize, step: impl FnOnce(&mut Game) -> Result<(), MoveError>) {
@@ -112,6 +136,7 @@ impl Table {
         self.history.set(next);
         self.started.set(true);
         self.sync();
+        self.save();
         leptos::task::spawn_local(async move {
             leptos::task::tick().await;
             if let Some(button) = self.button(index) {
@@ -128,6 +153,7 @@ impl Table {
             self.said.set("Move undone".to_string());
             self.history.set(next);
             self.sync();
+            self.save();
         }
     }
 
@@ -144,6 +170,7 @@ impl Table {
         self.said.set("Every domino is in the tray".to_string());
         self.history.set(next);
         self.sync();
+        self.save();
     }
 
     fn solved(self) -> bool {
@@ -179,7 +206,7 @@ impl Table {
     /// hidden or shown.
     fn watch_clock(self) {
         let every = Duration::from_millis(200);
-        if let Ok(interval) = set_interval_with_handle(move || self.sync(), every) {
+        if let Ok(interval) = set_interval_with_handle(move || self.tick(), every) {
             on_cleanup(move || interval.clear());
         }
         let listening = StoredValue::new_local(None);
@@ -187,7 +214,14 @@ impl Table {
             let Some(document) = self.root.get().and_then(|root| root.owner_document()) else {
                 return;
             };
-            let listener = Closure::<dyn Fn()>::new(move || self.sync());
+            // A restored clock runs from the moment the board is shown.
+            self.sync();
+            // Closing or reloading a tab hides it first, so this also saves
+            // the time on the way out.
+            let listener = Closure::<dyn Fn()>::new(move || {
+                self.sync();
+                self.save();
+            });
             let added = document.add_event_listener_with_callback(
                 "visibilitychange",
                 listener.as_ref().unchecked_ref(),
@@ -393,8 +427,8 @@ fn label(game: &Game, index: usize) -> String {
 
 /// The board on its sheet of paper, with the tray beside or below it.
 #[component]
-pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
-    let game = Game::new(puzzle.board, puzzle.dominoes);
+pub fn PlayTable(saved: SavedGame) -> impl IntoView {
+    let game = saved.history.game();
     let board = game.board().clone();
     let count = game.dominoes().len();
     let cells = || board.regions().iter().flat_map(|region| &region.cells);
@@ -408,10 +442,12 @@ pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
         .unwrap_or(0);
     let tones = draw::tones(&board);
     let table = Table {
-        history: RwSignal::new(History::new(game)),
-        started: RwSignal::new(false),
-        clock: RwSignal::new(Clock::default()),
-        elapsed: RwSignal::new(0.0),
+        puzzle: StoredValue::new(saved.puzzle),
+        history: RwSignal::new(saved.history),
+        started: RwSignal::new(saved.started),
+        clock: RwSignal::new(Clock::resumed(saved.elapsed_ms as f64)),
+        elapsed: RwSignal::new(saved.elapsed_ms as f64),
+        saved_second: StoredValue::new(saved.elapsed_ms / 1000),
         drag: RwSignal::new(None),
         said: RwSignal::new(String::new()),
         root: NodeRef::new(),
@@ -419,6 +455,8 @@ pub fn PlayTable(puzzle: Puzzle) -> impl IntoView {
         cols,
         rows,
     };
+    // A new board is kept at once, so a reload brings back this one.
+    table.save();
     table.watch_clock();
     let statuses = Memo::new(move |_| table.history.with(|h| h.game().statuses()));
 

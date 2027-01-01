@@ -523,3 +523,7 @@ button[aria-disabled="true"] {
   margin: 0;
   font: italic 15px var(--serif);
 }
+
+.dealing:empty {
+  margin: 0;
+}

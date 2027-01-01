@@ -9,24 +9,18 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use std::cell::{Cell as Cell_, RefCell};
 use std::collections::{BTreeMap, VecDeque};
-use std::future::poll_fn;
-use std::rc::Rc;
-use std::task::{Poll, Waker};
-use std::time::Duration;
 
 use engine::{
     Cell, Difficulty, Direction, GENERATOR_VERSION, Game, Placement, Puzzle, RegionStatus, generate,
 };
-use leptos::prelude::set_timeout;
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::js_sys;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web::arrow_target;
 
 mod common;
-use common::{all, call, get, number, open, rect};
+use common::{all, call, get, number, open, rect, sleep};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
@@ -645,31 +639,6 @@ async fn undo_and_reset_work_from_the_page() {
     assert!(off(&inner, "button.undo"));
     drop(mounted);
     frame.remove();
-}
-
-/// Waits, so the page's own timer can run.
-async fn sleep(millis: u64) {
-    let done = Rc::new(Cell_::new(false));
-    let waker = Rc::new(RefCell::new(None::<Waker>));
-    let (fired, wake) = (done.clone(), waker.clone());
-    set_timeout(
-        move || {
-            fired.set(true);
-            if let Some(waker) = wake.borrow_mut().take() {
-                waker.wake();
-            }
-        },
-        Duration::from_millis(millis),
-    );
-    poll_fn(|context| {
-        if done.get() {
-            Poll::Ready(())
-        } else {
-            *waker.borrow_mut() = Some(context.waker().clone());
-            Poll::Pending
-        }
-    })
-    .await;
 }
 
 fn evaluate(script: &str) {

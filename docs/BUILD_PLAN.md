@@ -174,7 +174,7 @@ The aim is to match the existing prototype, now in Rust.
 
 **Done when:** undo reverses every kind of move, and the timer pauses while the tab is hidden.
 
-### [ ] 12. Save and new board
+### [x] 12. Save and new board
 
 **Build:** save the current game in browser storage with a version number. Run generation in a Web Worker and keep one board ready per difficulty.
 
@@ -369,3 +369,9 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 11 | A full region's tag keeps its color and gains a tick or a cross; broken also gets a red double edge | Color is never the only sign |
 | 2026-12-31 | 11 | The met glitch moves only a shadow, and reduced motion turns it off | Sliding the tag put it over a pip |
 | 2026-12-31 | 11 | Controls with nothing to do are marked `aria-disabled`, not disabled | A button keeps keyboard focus after the last undo |
+| 2026-12-31 | 12 | The engine writes and reads saved games (`SavedGame`, format version 1): the whole puzzle, every earlier state, and the clock | A reload is instant, undo survives it, and a save is checked where the rules are |
+| 2026-12-31 | 12 | A save from another format version counts as damaged, and a new game replaces it | There is only one format so far |
+| 2026-12-31 | 12 | One worker, built by Trunk from a second binary, sends each board as text; storage and the worker are reached through `js_sys` | No new crate, and no hand-written JavaScript |
+| 2026-12-31 | 12 | A press with no board ready keeps the current board and says one is being dealt. Ready boards are kept in memory, not saved | The page never blanks, and a board takes little time to make again |
+| 2026-12-31 | 12 | If the worker fails, the page says to reload rather than generating boards itself | A second way to deal would hide a broken worker |
+| 2026-12-31 | 12 | Browser tests load the built site from `crates/web/site`, and CI builds it first | Only the real page has the worker and survives a reload |

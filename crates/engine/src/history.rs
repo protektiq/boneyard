@@ -18,6 +18,15 @@ impl History {
         }
     }
 
+    /// A history as it was saved, with its earlier states oldest first.
+    pub(crate) fn resume(game: Game, past: Vec<Game>) -> History {
+        History { game, past }
+    }
+
+    pub(crate) fn past(&self) -> &[Game] {
+        &self.past
+    }
+
     pub fn game(&self) -> &Game {
         &self.game
     }

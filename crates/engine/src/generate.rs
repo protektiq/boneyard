@@ -14,6 +14,7 @@ use std::fmt;
 
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
+use serde::{Deserialize, Serialize};
 
 use crate::shape::matching;
 use crate::{Board, Cell, Domino, Outline, Placement, Region, Rule, Technique};
@@ -29,7 +30,8 @@ const FIRST_SHAPED_VERSION: u32 = 2;
 /// steps a difficulty asks for.
 const SHAPED_TRIES: u32 = 1_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Difficulty {
     Easy,
     Medium,

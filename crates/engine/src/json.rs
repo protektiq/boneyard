@@ -55,6 +55,8 @@ impl Board {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JsonError {
+    /// The JSON reads, but a saved game could not have been in that state.
+    Damaged(&'static str),
     /// The text is not JSON in the expected shape.
     Syntax(String),
     /// The board was written in a format this engine does not read.
@@ -66,8 +68,9 @@ pub enum JsonError {
 impl fmt::Display for JsonError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            JsonError::Syntax(message) => write!(f, "unreadable board: {message}"),
-            JsonError::Version(version) => write!(f, "unknown board format version {version}"),
+            JsonError::Damaged(what) => write!(f, "damaged save: {what}"),
+            JsonError::Syntax(message) => write!(f, "unreadable JSON: {message}"),
+            JsonError::Version(version) => write!(f, "unknown format version {version}"),
             JsonError::Board(error) => write!(f, "invalid board: {error}"),
         }
     }

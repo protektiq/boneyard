@@ -2,10 +2,13 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Board, Cell, Domino, Placement, RegionStatus};
 
 /// Which way a domino's second half lies from its first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Direction {
     Right,
     Down,
@@ -153,6 +156,23 @@ impl Game {
             return Ok(());
         }
         self.put(index, second, facing.opposite())
+    }
+
+    /// Puts a domino back as it was saved, on the board or in the tray.
+    pub(crate) fn restore(
+        &mut self,
+        index: usize,
+        facing: Direction,
+        at: Option<Cell>,
+    ) -> Result<(), MoveError> {
+        self.piece(index)?;
+        match at {
+            Some(at) => self.put(index, at, facing),
+            None => {
+                self.pieces[index] = Piece { facing, at };
+                Ok(())
+            }
+        }
     }
 
     fn piece(&self, index: usize) -> Result<Piece, MoveError> {

@@ -8,6 +8,7 @@ mod game;
 mod generate;
 mod history;
 mod json;
+mod save;
 mod shape;
 mod solve;
 
@@ -19,6 +20,7 @@ pub use game::{Direction, Game, MoveError};
 pub use generate::{Difficulty, GENERATOR_VERSION, GenerateError, Puzzle, generate, generate_in};
 pub use history::History;
 pub use json::{FORMAT_VERSION, JsonError};
+pub use save::{SAVE_VERSION, SavedGame};
 pub use shape::{Outline, OutlineError};
 pub use solve::ValueGrid;
 
