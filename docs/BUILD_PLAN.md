@@ -198,7 +198,7 @@ The aim is to match the existing prototype, now in Rust.
 
 **Done when:** a hidden rule appears nowhere in the page text or accessibility labels.
 
-### [ ] 15. World files and board picker
+### [x] 15. World files and board picker
 
 **Build:** a file format for worlds in `content/`. A command-line tool that generates fog candidates, ranks them by difficulty, and prints them for review. Use it to pick six boards and a larger shaped boss.
 
@@ -385,3 +385,6 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 14 | The worker sends a whole new game, fogged if asked | Choosing the fog runs the solver many times, which must not stall the page |
 | 2026-12-31 | 14 | A fogged region's cells, colors, and labels are the same whatever its rule, or with none; screen readers hear "Hidden rule" and its cells | Nothing on the page can give a rule away |
 | 2026-12-31 | 14 | The effect is mist fading off the newly revealed cells, and only its animation makes it visible | Reduced motion skips it, and it never covers a tag or a domino |
+| 2026-12-31 | 15 | A world file is JSON that names each board by seed, difficulty, generator version, and any outline; the engine builds it and chooses its fog | Seeds give the same board everywhere, and the file stays small enough to edit by hand |
+| 2026-12-31 | 15 | A fog board's difficulty is its hardest step, then the weighted count of its steps, then its dominoes | "Difficulty rises" needs one measure that the picker and CI share |
+| 2026-12-31 | 15 | The Catacombs are two Easy, three Medium, and one Hard board, then a 17-domino Hard boss shaped as a skull, six cells wide | Fog is new to players, and the boss is the largest board while still fitting a phone |

@@ -1,0 +1,234 @@
+//! World files: the boards of an adventure, each named by what builds it.
+//!
+//! A board is a seed, a difficulty, a generator version, and for a shaped board
+//! an outline. The generator and the fog it chooses are the same on every
+//! machine, so the file need not hold the board itself.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use serde::Deserialize;
+
+use crate::{
+    Deduction, Difficulty, Fog, GenerateError, Outline, Puzzle, Technique, generate, generate_in,
+};
+
+/// The version every world file states.
+pub const WORLD_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct World {
+    pub name: String,
+    /// In the order they are meant to be played.
+    pub boards: Vec<WorldBoard>,
+    pub boss: WorldBoard,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorldBoard {
+    /// Unique within its world, and what progress is saved under.
+    pub id: String,
+    pub difficulty: Difficulty,
+    pub seed: u64,
+    pub generator_version: u32,
+    pub outline: Option<Outline>,
+}
+
+/// A world's board, ready to play.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FogBoard {
+    pub puzzle: Puzzle,
+    pub fog: Fog,
+    /// How logic finishes the board in its fog.
+    pub deduction: Deduction,
+}
+
+/// How hard a fog board is. Ratings compare by the hardest step, then the
+/// effort, then the size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Rating {
+    pub hardest: Technique,
+    /// Every step of the deduction, harder kinds counting for more.
+    pub effort: u32,
+    pub dominoes: u32,
+}
+
+impl Technique {
+    fn effort(self) -> u32 {
+        match self {
+            Technique::OnlyFit => 1,
+            Technique::NoRoom | Technique::RegionLimit => 2,
+            Technique::OnlySpot => 3,
+            Technique::TrayCount => 4,
+            Technique::Contradiction => 10,
+        }
+    }
+}
+
+impl FogBoard {
+    /// The puzzle in the fog the engine chooses for it. `None` if no fog is
+    /// fair, as can happen to a version 1 board.
+    pub fn new(puzzle: Puzzle) -> Option<FogBoard> {
+        let fog = puzzle.fog()?;
+        let hardest = puzzle.difficulty.steps().1;
+        let deduction = puzzle
+            .board
+            .check_fog(&fog, &puzzle.dominoes, hardest)
+            .ok()?;
+        Some(FogBoard {
+            puzzle,
+            fog,
+            deduction,
+        })
+    }
+
+    pub fn rating(&self) -> Rating {
+        let steps = &self.deduction.steps;
+        Rating {
+            hardest: self.deduction.hardest().unwrap_or(Technique::OnlyFit),
+            effort: steps.iter().map(|step| step.technique.effort()).sum(),
+            dominoes: self.puzzle.dominoes.len() as u32,
+        }
+    }
+}
+
+impl WorldBoard {
+    /// Generates the board and its fog. This runs the solver many times.
+    pub fn build(&self) -> Result<FogBoard, WorldError> {
+        let failed = |reason| WorldError::Board {
+            id: self.id.clone(),
+            reason,
+        };
+        let puzzle = match &self.outline {
+            Some(outline) => {
+                generate_in(outline, self.seed, self.difficulty, self.generator_version)
+            }
+            None => generate(self.seed, self.difficulty, self.generator_version),
+        }
+        .map_err(|error| failed(Some(error)))?;
+        FogBoard::new(puzzle).ok_or_else(|| failed(None))
+    }
+}
+
+/// Read first, so a newer format is reported by its number.
+#[derive(Deserialize)]
+struct Header {
+    version: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorldData {
+    #[serde(rename = "version")]
+    _version: u32,
+    name: String,
+    boards: Vec<BoardData>,
+    boss: BoardData,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoardData {
+    id: String,
+    difficulty: Difficulty,
+    seed: u64,
+    generator_version: u32,
+    /// One string for each row, as [`Outline::parse`] reads it.
+    outline: Option<Vec<String>>,
+}
+
+impl BoardData {
+    fn board(self) -> Result<WorldBoard, WorldError> {
+        let outline = match self.outline {
+            Some(rows) => {
+                Some(
+                    Outline::parse(&rows.join("\n")).map_err(|error| WorldError::Outline {
+                        id: self.id.clone(),
+                        reason: error.to_string(),
+                    })?,
+                )
+            }
+            None => None,
+        };
+        Ok(WorldBoard {
+            id: self.id,
+            difficulty: self.difficulty,
+            seed: self.seed,
+            generator_version: self.generator_version,
+            outline,
+        })
+    }
+}
+
+impl World {
+    /// Reads a world file. Boards are built only when asked for.
+    pub fn from_json(text: &str) -> Result<World, WorldError> {
+        // A JSON array would otherwise be read as the fields in order.
+        if !text.trim_start().starts_with('{') {
+            return Err(WorldError::Syntax("a world must be a JSON object".into()));
+        }
+        let syntax = |error: serde_json::Error| WorldError::Syntax(error.to_string());
+        let header: Header = serde_json::from_str(text).map_err(syntax)?;
+        if header.version != WORLD_VERSION {
+            return Err(WorldError::Version(header.version));
+        }
+        let data: WorldData = serde_json::from_str(text).map_err(syntax)?;
+        let world = World {
+            name: data.name,
+            boards: data
+                .boards
+                .into_iter()
+                .map(BoardData::board)
+                .collect::<Result<_, _>>()?,
+            boss: data.boss.board()?,
+        };
+        let mut ids = BTreeSet::new();
+        if let Some(repeated) = world.all().find(|board| !ids.insert(&board.id)) {
+            return Err(WorldError::RepeatedId(repeated.id.clone()));
+        }
+        Ok(world)
+    }
+
+    /// The boards and then the boss.
+    pub fn all(&self) -> impl Iterator<Item = &WorldBoard> {
+        self.boards.iter().chain([&self.boss])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorldError {
+    /// The text is not JSON in the expected shape.
+    Syntax(String),
+    /// The file was written in a format this engine does not read.
+    Version(u32),
+    RepeatedId(String),
+    Outline {
+        id: String,
+        reason: String,
+    },
+    /// The generator gave no board, or with no reason, no fog was fair.
+    Board {
+        id: String,
+        reason: Option<GenerateError>,
+    },
+}
+
+impl fmt::Display for WorldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WorldError::Syntax(message) => write!(f, "unreadable world: {message}"),
+            WorldError::Version(version) => write!(f, "unknown world version {version}"),
+            WorldError::RepeatedId(id) => write!(f, "two boards are called {id}"),
+            WorldError::Outline { id, reason } => write!(f, "board {id}: {reason}"),
+            WorldError::Board {
+                id,
+                reason: Some(reason),
+            } => write!(f, "board {id}: {reason}"),
+            WorldError::Board { id, reason: None } => {
+                write!(f, "board {id}: no fog is fair for it")
+            }
+        }
+    }
+}
+
+impl std::error::Error for WorldError {}

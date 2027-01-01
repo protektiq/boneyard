@@ -12,6 +12,7 @@ mod json;
 mod save;
 mod shape;
 mod solve;
+mod world;
 
 pub use board::{Board, BoardError, Cell, Region, Rule};
 pub use check::{CheckError, RegionStatus};
@@ -25,6 +26,7 @@ pub use json::{FORMAT_VERSION, JsonError};
 pub use save::{SAVE_VERSION, SavedGame};
 pub use shape::{Outline, OutlineError};
 pub use solve::ValueGrid;
+pub use world::{FogBoard, Rating, WORLD_VERSION, World, WorldBoard, WorldError};
 
 /// The engine's version, taken from its package manifest.
 pub fn version() -> &'static str {
