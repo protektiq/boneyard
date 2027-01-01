@@ -15,6 +15,11 @@ use crate::draw;
 use crate::play::{aim, arrow_target, covered};
 use crate::store;
 
+/// The stylesheet's class for each region color.
+const TONE_CLASSES: [&str; draw::TONES] = [
+    "tone-0", "tone-1", "tone-2", "tone-3", "tone-4", "tone-5", "tone-6",
+];
+
 /// How far, in pixels, a pointer travels before a press becomes a drag.
 const SLOP: f64 = 6.0;
 
@@ -125,6 +130,19 @@ impl Table {
         }
     }
 
+    /// The rules a move has brought out of the fog, as their tags read them.
+    fn uncovered(self, next: &Game) -> String {
+        self.history.with_untracked(|history| {
+            (next.board().regions().iter().enumerate())
+                .filter(|&(number, _)| !history.game().is_revealed(number))
+                .filter_map(|(number, region)| {
+                    let rule = next.visible_rule(number)?;
+                    Some(format!(". Revealed: {}", draw::tag_label(rule, region)))
+                })
+                .collect()
+        })
+    }
+
     /// Makes a move, if the engine allows it. A domino that changes between
     /// tray and board gets a new button, so focus is put back on it.
     fn act(self, index: usize, step: impl FnOnce(&mut Game) -> Result<(), MoveError>) {
@@ -132,7 +150,8 @@ impl Table {
         if next.act(step) != Ok(true) {
             return;
         }
-        self.said.set(label(next.game(), index));
+        let revealed = self.uncovered(next.game());
+        self.said.set(label(next.game(), index) + &revealed);
         self.history.set(next);
         self.started.set(true);
         self.sync();
@@ -460,28 +479,47 @@ pub fn PlayTable(saved: SavedGame) -> impl IntoView {
     table.watch_clock();
     let statuses = Memo::new(move |_| table.history.with(|h| h.game().statuses()));
 
+    // Whether each region's rule shows, and whether it was fogged when the
+    // board was shown, so that lifting the fog can be seen.
+    let revealed: Vec<(Memo<bool>, bool)> = (0..board.regions().len())
+        .map(|number| {
+            let now = Memo::new(move |_| table.history.with(|h| h.game().is_revealed(number)));
+            (now, !now.get_untracked())
+        })
+        .collect();
     let squares = board
         .regions()
         .iter()
         .zip(&tones)
-        .flat_map(|(region, tone)| {
-            let class = match tone {
-                Some(tone) => format!("cell tone-{tone}"),
-                None => "cell".to_string(),
-            };
+        .zip(&revealed)
+        .flat_map(|((region, &tone), &(revealed, was_fogged))| {
+            let tone = region.rule.map(|_| TONE_CLASSES[tone]);
             region.cells.iter().map(move |&cell| {
                 let landing = move || table.landing().is_some_and(|on| on.contains(&cell));
+                let (x, y) = (u32::from(cell.col) * 100, u32::from(cell.row) * 100);
+                let mist = move || {
+                    (was_fogged && revealed.get())
+                        .then(|| view! { <rect class="mist" x=x y=y width="100" height="100"/> })
+                };
+                let class = move || {
+                    let mut class = "cell".to_string();
+                    let state = if revealed.get() { tone } else { Some("fogged") };
+                    for word in state.into_iter().chain(landing().then_some("landing")) {
+                        class = class + " " + word;
+                    }
+                    class
+                };
                 view! {
                     <rect
-                        class=class.clone()
-                        class:landing=landing
+                        class=class
                         data-row=cell.row
                         data-col=cell.col
-                        x=u32::from(cell.col) * 100
-                        y=u32::from(cell.row) * 100
+                        x=x
+                        y=y
                         width="100"
                         height="100"
                     />
+                    {mist}
                 }
             })
         })
@@ -495,39 +533,50 @@ pub fn PlayTable(saved: SavedGame) -> impl IntoView {
             view! { <line x1=x1 y1=y1 x2=x2 y2=y2/> }
         })
         .collect_view();
-    // A tag hangs on the bottom right corner of its region's last cell.
+    // A tag hangs on the bottom right corner of its region's last cell. A
+    // fogged region has none, only a note for screen readers that it is there.
     let tags = board
         .regions()
         .iter()
         .zip(&tones)
+        .zip(&revealed)
         .enumerate()
-        .filter_map(|(number, (region, tone))| {
-            let class = match tone {
-                Some(tone) => format!("tag tone-{tone}"),
-                None => "tag".to_string(),
-            };
-            let rule = region.rule?;
-            let last = region.cells.iter().max()?;
-            let at = format!(
-                "--x:{};--y:{}",
-                u16::from(last.col) + 1,
-                u16::from(last.row) + 1
-            );
-            let status = move || statuses.with(|all| all[number]);
-            let words = draw::tag_label(rule, region);
-            Some(view! {
-                <span
-                    class=class
-                    class:met=move || status() == RegionStatus::Met
-                    class:broken=move || status() == RegionStatus::Broken
-                    style=at
-                    role="img"
-                    aria-label=move || format!("{words}{}", draw::status_words(status()))
-                >
-                    {move || view! { <Mark status=status()/> }}
-                    {draw::tag_text(rule)}
-                </span>
-            })
+        .map(|(number, ((region, &tone), &(revealed, _)))| {
+            let region = StoredValue::new(region.clone());
+            move || {
+                if !revealed.get() {
+                    let words = region.with_value(draw::fog_label);
+                    return view! { <span class="said" role="img" aria-label=words></span> }
+                        .into_any();
+                }
+                let (rule, last, words) = region.with_value(|region| {
+                    let words = region.rule.map(|rule| draw::tag_label(rule, region));
+                    (region.rule, region.cells.iter().max().copied(), words)
+                });
+                let (Some(rule), Some(last), Some(words)) = (rule, last, words) else {
+                    return ().into_any();
+                };
+                let at = format!(
+                    "--x:{};--y:{}",
+                    u16::from(last.col) + 1,
+                    u16::from(last.row) + 1
+                );
+                let status = move || statuses.with(|all| all[number]);
+                view! {
+                    <span
+                        class=format!("tag {}", TONE_CLASSES[tone])
+                        class:met=move || status() == RegionStatus::Met
+                        class:broken=move || status() == RegionStatus::Broken
+                        style=at
+                        role="img"
+                        aria-label=move || format!("{words}{}", draw::status_words(status()))
+                    >
+                        {move || view! { <Mark status=status()/> }}
+                        {draw::tag_text(rule)}
+                    </span>
+                }
+                .into_any()
+            }
         })
         .collect_view();
 
@@ -586,6 +635,7 @@ pub fn PlayTable(saved: SavedGame) -> impl IntoView {
                     style=format!("--cols:{cols};--rows:{rows}")
                 >
                     <svg viewBox=format!("0 0 {} {}", cols * 100, rows * 100) aria-hidden="true">
+                        <Fogbank/>
                         {squares}
                         <g class="outline">{outlines}</g>
                     </svg>
@@ -677,6 +727,23 @@ fn Piece(table: Table, index: usize) -> impl IntoView {
         >
             <Bone domino facing/>
         </button>
+    }
+}
+
+/// The pattern that fills a fogged cell. It runs across cells, so that the fog
+/// reads as one bank and not as tiles.
+#[component]
+fn Fogbank() -> impl IntoView {
+    view! {
+        <defs>
+            <pattern id="fog" patternUnits="userSpaceOnUse" width="160" height="120">
+                <rect class="haze" width="160" height="120"/>
+                <ellipse class="wisp" cx="44" cy="34" rx="44" ry="16"/>
+                <ellipse class="wisp" cx="70" cy="44" rx="30" ry="18"/>
+                <ellipse class="wisp" cx="116" cy="90" rx="40" ry="15"/>
+                <ellipse class="wisp" cx="96" cy="82" rx="22" ry="17"/>
+            </pattern>
+        </defs>
     }
 }
 

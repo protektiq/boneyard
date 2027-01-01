@@ -51,7 +51,7 @@ The Python reference solver runs today: `python3 docs/pips_solver.py` (`--show` 
 Build and run from the repository root:
 
 ```sh
-trunk serve crates/web/index.html                              # local web app
+trunk serve crates/web/index.html                              # local web app; add ?fog to the address for fog boards
 trunk build --release --offline=true crates/web/index.html     # output in dist/
 CARGO_ZIGBUILD_ZIG_PATH="$(command -v python-zig)" vercel build --prod
 vercel deploy --prebuilt --prod                                # manual deploy

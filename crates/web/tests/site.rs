@@ -36,12 +36,16 @@ fn dealt(document: &JsValue) -> bool {
 }
 
 fn visit() -> Element {
+    visit_at("/site/index.html")
+}
+
+fn visit_at(address: &str) -> Element {
     let page = leptos::prelude::document();
     let frame = page.create_element("iframe").expect("iframe");
     frame
         .set_attribute("style", "width:360px;height:2000px;border:0")
         .expect("style");
-    frame.set_attribute("src", "/site/index.html").expect("src");
+    frame.set_attribute("src", address).expect("src");
     page.body()
         .expect("body")
         .append_child(&frame)
@@ -145,7 +149,7 @@ async fn a_damaged_save_starts_a_new_game() {
         let document = document_where(&frame, dealt).await;
         assert_eq!(all(&document, ".tray .bone").len(), 5, "{damaged}");
         let now = saved().expect("a save");
-        assert!(now.starts_with("{\"version\":1,"), "{damaged}: {now}");
+        assert!(now.starts_with("{\"version\":2,"), "{damaged}: {now}");
         frame.remove();
     }
 }
@@ -175,5 +179,63 @@ async fn boards_are_dealt_without_stopping_the_page() {
         assert_eq!(all(&document, ".bone").len(), dominoes);
     }
     assert!(all(&document, "[role=alert]").is_empty());
+    frame.remove();
+}
+
+/// The fogged cells and the tags that show, in any order.
+fn fog_shown(document: &JsValue) -> (Vec<String>, Vec<String>) {
+    let mut fogged: Vec<String> = all(document, ".cell.fogged")
+        .iter()
+        .map(|cell| {
+            let read = |name: &str| call(cell, "getAttribute", &[name.into()]).as_string();
+            format!("{:?} {:?}", read("data-row"), read("data-col"))
+        })
+        .collect();
+    let mut tags: Vec<String> = all(document, ".tag")
+        .iter()
+        .map(|tag| get(tag, "textContent").as_string().expect("text"))
+        .collect();
+    fogged.sort();
+    tags.sort();
+    (fogged, tags)
+}
+
+#[wasm_bindgen_test]
+async fn a_fog_address_deals_fog_boards_that_stay_fogged() {
+    call(&storage(), "clear", &[]);
+    let frame = visit_at("/site/index.html?fog");
+    let document = document_where(&frame, dealt).await;
+    assert!(!all(&document, ".cell.fogged").is_empty());
+
+    // A board from the pool is fogged too.
+    sleep(3_000).await;
+    click(&document, ".levels button:nth-child(2)");
+    sleep(50).await;
+    assert_eq!(all(&document, ".bone").len(), 8);
+    let fresh = fog_shown(&document);
+    assert!(!fresh.0.is_empty());
+
+    // The board is random, so set dominoes down until some fog lifts.
+    let mut before = fresh.clone();
+    for domino in 0..8 {
+        let tray = format!(".tray button.bone[data-domino='{domino}']");
+        key(&document, &tray, "ArrowRight");
+        sleep(50).await;
+        before = fog_shown(&document);
+        if before.0.len() < fresh.0.len() {
+            break;
+        }
+    }
+    assert!(before.0.len() < fresh.0.len());
+
+    // The saved game keeps its fog, even without the address asking for it.
+    call(
+        &get(&get(&document, "defaultView"), "location"),
+        "replace",
+        &["/site/index.html".into()],
+    );
+    let old = document;
+    let document = document_where(&frame, |found| *found != old && dealt(found)).await;
+    assert_eq!(fog_shown(&document), before);
     frame.remove();
 }

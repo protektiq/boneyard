@@ -1,10 +1,10 @@
 //! The page: a board, its tray, and a choice of size.
 
-use engine::{Difficulty, GENERATOR_VERSION, Puzzle, SavedGame, generate};
+use engine::{Difficulty, SavedGame};
 use leptos::prelude::*;
 use leptos::web_sys::js_sys::Math;
 
-use crate::deal::{LEVELS, News, Pool, Worker, name};
+use crate::deal::{LEVELS, News, Pool, Worker, name, new_game};
 use crate::store;
 use crate::table::PlayTable;
 
@@ -15,12 +15,13 @@ pub fn random_seed() -> u64 {
 
 /// The seed and difficulty choose the first board, unless a saved game is
 /// waiting. `worker` is the script that generates boards; without one the page
-/// generates them itself.
+/// generates them itself. With `fog`, new boards are dealt in fog.
 #[component]
 pub fn App(
     seed: u64,
     difficulty: Difficulty,
     #[prop(optional)] worker: Option<&'static str>,
+    #[prop(optional)] fog: bool,
 ) -> impl IntoView {
     let restored = store::load();
     let fresh = restored.is_none();
@@ -31,7 +32,7 @@ pub fn App(
             pool.take(difficulty);
             None
         }
-        None => deal_here(seed, difficulty),
+        None => new_game(difficulty, seed, fog),
     });
     let game = RwSignal::new(first);
     let pool = RwSignal::new(pool);
@@ -41,14 +42,14 @@ pub fn App(
     let ask = move |level, seed| {
         sender.with_value(|sender| {
             if let Some(sender) = sender {
-                sender.ask(level, seed);
+                sender.ask(level, seed, fog);
             }
         });
     };
     // Deals a board the pool handed over, and asks for the one to replace it.
-    let deal = move |puzzle: Puzzle| {
-        ask(puzzle.difficulty, random_seed());
-        game.set(Some(SavedGame::new(puzzle)));
+    let deal = move |board: SavedGame| {
+        ask(board.puzzle.difficulty, random_seed());
+        game.set(Some(board));
     };
     if let Some(url) = worker {
         let started = Worker::start(url, move |news| match news {
@@ -62,9 +63,9 @@ pub fn App(
                     ask(level, if chosen { seed } else { random_seed() });
                 }
             }
-            News::Board(puzzle) => {
-                if let Some(Some(puzzle)) = pool.try_update(|pool| pool.arrived(puzzle)) {
-                    deal(puzzle);
+            News::Board(board) => {
+                if let Some(Some(board)) = pool.try_update(|pool| pool.arrived(*board)) {
+                    deal(board);
                 }
             }
             News::Failed => failed.set(true),
@@ -74,9 +75,9 @@ pub fn App(
     }
     let choose = move |level| {
         if worker.is_none() {
-            game.set(deal_here(random_seed(), level));
-        } else if let Some(Some(puzzle)) = pool.try_update(|pool| pool.take(level)) {
-            deal(puzzle);
+            game.set(new_game(level, random_seed(), fog));
+        } else if let Some(Some(board)) = pool.try_update(|pool| pool.take(level)) {
+            deal(board);
         }
     };
     let current = move || {
@@ -146,14 +147,6 @@ pub fn App(
             <footer class="readout">"engine " {engine::version()}</footer>
         </main>
     }
-}
-
-/// Generates a board without a worker.
-fn deal_here(seed: u64, difficulty: Difficulty) -> Option<SavedGame> {
-    // The current generator version always builds.
-    generate(seed, difficulty, GENERATOR_VERSION)
-        .ok()
-        .map(SavedGame::new)
 }
 
 /// A moon with an eye in it, floating over a doorway.

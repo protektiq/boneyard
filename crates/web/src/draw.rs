@@ -26,12 +26,7 @@ pub fn tag_label(rule: Rule, region: &Region) -> String {
         Rule::AllEqual => "Every half matches".to_string(),
         Rule::AllDifferent => "Every half differs".to_string(),
     };
-    let cells: Vec<String> = region
-        .cells
-        .iter()
-        .map(|cell| format!("row {} column {}", cell.row + 1, cell.col + 1))
-        .collect();
-    format!("{rule}: {}", cells.join(", "))
+    format!("{rule}: {}", cell_list(region))
 }
 
 /// What a tag's label adds once its region is full.
@@ -43,33 +38,46 @@ pub fn status_words(status: RegionStatus) -> &'static str {
     }
 }
 
-/// A color for each region with a rule, different from its neighbors' colors
-/// while there are enough to go round. A region without a rule has none.
-pub fn tones(board: &Board) -> Vec<Option<usize>> {
+/// A color for each region, different from its neighbors' colors while there
+/// are enough to go round. Rules play no part, so a color says nothing about a
+/// rule that is still fogged.
+pub fn tones(board: &Board) -> Vec<usize> {
     let touch = |a: &Region, b: &Region| {
         a.cells
             .iter()
             .any(|&cell| b.cells.iter().any(|&other| cell.is_beside(other)))
     };
     let regions = board.regions();
-    let mut tones: Vec<Option<usize>> = Vec::with_capacity(regions.len());
+    let mut tones: Vec<usize> = Vec::with_capacity(regions.len());
     for (index, region) in regions.iter().enumerate() {
-        let tone = region.rule.map(|_| {
-            let taken: Vec<usize> = regions[..index]
-                .iter()
-                .zip(&tones)
-                .filter(|(other, _)| touch(region, other))
-                .filter_map(|(_, tone)| *tone)
-                .collect();
-            // Starting at a different color each time spreads them out.
-            (0..TONES)
-                .map(|step| (index + step) % TONES)
-                .find(|tone| !taken.contains(tone))
-                .unwrap_or(index % TONES)
-        });
+        let taken: Vec<usize> = regions[..index]
+            .iter()
+            .zip(&tones)
+            .filter(|(other, _)| touch(region, other))
+            .map(|(_, &tone)| tone)
+            .collect();
+        // Starting at a different color each time spreads them out.
+        let tone = (0..TONES)
+            .map(|step| (index + step) % TONES)
+            .find(|tone| !taken.contains(tone))
+            .unwrap_or(index % TONES);
         tones.push(tone);
     }
     tones
+}
+
+/// What a screen reader is told about a region whose rule is fogged.
+pub fn fog_label(region: &Region) -> String {
+    format!("Hidden rule: {}", cell_list(region))
+}
+
+fn cell_list(region: &Region) -> String {
+    let cells: Vec<String> = region
+        .cells
+        .iter()
+        .map(|cell| format!("row {} column {}", cell.row + 1, cell.col + 1))
+        .collect();
+    cells.join(", ")
 }
 
 /// The sides of a region's cells that do not join another of its cells, as
@@ -152,14 +160,14 @@ mod tests {
                 let puzzle = generate(seed, difficulty, GENERATOR_VERSION).expect("a board");
                 let regions = puzzle.board.regions();
                 let tones = tones(&puzzle.board);
+                assert_eq!(tones.len(), regions.len());
                 for (i, a) in regions.iter().enumerate() {
-                    assert_eq!(tones[i].is_some(), a.rule.is_some());
                     for (j, b) in regions.iter().enumerate().skip(i + 1) {
                         let beside = a
                             .cells
                             .iter()
                             .any(|&x| b.cells.iter().any(|&y| x.is_beside(y)));
-                        if beside && tones[i].is_some() {
+                        if beside {
                             assert_ne!(tones[i], tones[j], "{difficulty:?} seed {seed}");
                         }
                     }

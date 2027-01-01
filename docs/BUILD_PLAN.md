@@ -192,7 +192,7 @@ The aim is to match the existing prototype, now in Rust.
 
 **Done when:** each accepted fog board starts with at least one visible rule and can be finished without a guess, and a test board that needs a guess is rejected.
 
-### [ ] 14. Fog on screen
+### [x] 14. Fog on screen
 
 **Build:** hidden regions look fogged and show no rule. Revealing one plays a short effect, and reduced-motion settings skip it.
 
@@ -380,3 +380,8 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 13 | The deduction solver reveals a rule only after a step puts a known domino in the region or beside it; supposing a placement reveals nothing | Strict: it may reject a fair board, but does not accept one that needs a guess |
 | 2026-12-31 | 13 | `Puzzle::fog` hides rules in a seeded order while the board stays fair, using the puzzle's difficulty; its results are stored in `seeds_fog_v2.txt` | Chunks 15 and 19 need fog boards that are the same on every machine |
 | 2026-12-31 | 13 | Saved games do not hold fog yet. The first chunk that deals a fog board in the app must save what is revealed, with a new `SAVE_VERSION` | Nothing deals fog yet, and changing the format now would discard current saves for nothing |
+| 2026-12-31 | 14 | Until the Catacombs map, adding `?fog` to the address deals fog boards; there is no button | Fog can be played now without adding a control that chunk 16 would remove |
+| 2026-12-31 | 14 | Saved games are format version 2, which keeps the fogged regions of every state; version 1 saves are replaced by a new game | A reload must not show hidden rules |
+| 2026-12-31 | 14 | The worker sends a whole new game, fogged if asked | Choosing the fog runs the solver many times, which must not stall the page |
+| 2026-12-31 | 14 | A fogged region's cells, colors, and labels are the same whatever its rule, or with none; screen readers hear "Hidden rule" and its cells | Nothing on the page can give a rule away |
+| 2026-12-31 | 14 | The effect is mist fading off the newly revealed cells, and only its animation makes it visible | Reduced motion skips it, and it never covers a tag or a domino |

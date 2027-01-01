@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use engine::Difficulty;
+use engine::{Difficulty, SavedGame};
 use leptos::prelude::*;
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::{Element, HtmlElement, js_sys};
@@ -73,6 +73,22 @@ pub async fn sleep(millis: u64) {
 /// Mounts the app in a new frame of that width, with nothing saved.
 pub fn open(width: u32, difficulty: Difficulty, seed: u64) -> (Element, JsValue, impl Sized) {
     call(&storage(), "clear", &[]);
+    mount(width, difficulty, seed)
+}
+
+/// [`open`] with a game waiting in storage.
+pub fn open_saved(width: u32, saved: &SavedGame) -> (Element, JsValue, impl Sized) {
+    call(&storage(), "clear", &[]);
+    let text = saved.to_json();
+    call(
+        &storage(),
+        "setItem",
+        &["boneyard.game".into(), text.into()],
+    );
+    mount(width, saved.puzzle.difficulty, saved.puzzle.seed)
+}
+
+fn mount(width: u32, difficulty: Difficulty, seed: u64) -> (Element, JsValue, impl Sized) {
     let frame: Element = document().create_element("iframe").expect("iframe");
     let style = format!("width:{width}px;height:2000px;border:0");
     frame.set_attribute("style", &style).expect("style");

@@ -160,3 +160,54 @@ fn pieces_that_could_not_be_there_are_refused() {
     value["past"][0][0]["at"] = serde_json::json!({"row": 40, "col": 40});
     assert!(refused(&value));
 }
+
+/// A fog game with one domino down and taken back, so that what is revealed
+/// differs from what lies around the dominoes.
+fn fog_played(difficulty: Difficulty) -> SavedGame {
+    let mut saved = SavedGame::fogged(puzzle(difficulty, 7));
+    let cell = saved.puzzle.solution[0].halves()[0].0;
+    let placed = (0..saved.puzzle.dominoes.len())
+        .any(|index| saved.history.act(|game| game.place(index, cell)) == Ok(true));
+    assert!(placed);
+    assert!(saved.history.undo());
+    saved
+}
+
+fn hidden(game: &Game) -> Vec<usize> {
+    (0..game.board().regions().len())
+        .filter(|&region| !game.is_revealed(region))
+        .collect()
+}
+
+#[test]
+fn a_fog_game_starts_with_the_puzzles_fog() {
+    let puzzle = puzzle(Difficulty::Medium, 7);
+    let fog = puzzle.fog().expect("a fair board");
+    let saved = SavedGame::fogged(puzzle);
+    let game = saved.history.game();
+    for region in 0..game.board().regions().len() {
+        assert_eq!(game.is_revealed(region), fog.is_lit(region));
+    }
+    assert!(!hidden(game).is_empty());
+}
+
+#[test]
+fn a_fog_game_comes_back_with_the_same_rules_showing() {
+    for difficulty in [Difficulty::Easy, Difficulty::Medium, Difficulty::Hard] {
+        let saved = fog_played(difficulty);
+        let back = SavedGame::from_json(&saved.to_json()).expect("reads");
+        assert_eq!(back, saved);
+        assert_eq!(hidden(back.history.game()), hidden(saved.history.game()));
+    }
+}
+
+#[test]
+fn a_hidden_region_that_does_not_exist_is_damage() {
+    let text = fog_played(Difficulty::Easy).to_json();
+    let bad = text.replacen("\"hidden\":[", "\"hidden\":[99,", 1);
+    assert_ne!(bad, text);
+    assert!(matches!(
+        SavedGame::from_json(&bad),
+        Err(JsonError::Damaged(_))
+    ));
+}

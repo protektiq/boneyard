@@ -1,7 +1,7 @@
 //! Getting boards: a Web Worker generates them, so the page never waits, and
 //! one of each difficulty is kept ready.
 
-use engine::{Difficulty, GENERATOR_VERSION, Puzzle, generate};
+use engine::{Difficulty, GENERATOR_VERSION, SavedGame, generate};
 use leptos::wasm_bindgen::closure::Closure;
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::js_sys::{Array, Function, Reflect, global};
@@ -20,24 +20,42 @@ pub fn name(level: Difficulty) -> &'static str {
     }
 }
 
+/// What ends a request for a board in fog.
+const FOG: &str = " fog";
+
 /// Asks for a board.
-fn request(level: Difficulty, seed: u64) -> String {
-    format!("{} {seed}", name(level))
+fn request(level: Difficulty, seed: u64, fog: bool) -> String {
+    let fog = if fog { FOG } else { "" };
+    format!("{} {seed}{fog}", name(level))
 }
 
-/// The board a request asks for, as text.
+/// A new game on the board that a level and seed give.
+pub fn new_game(level: Difficulty, seed: u64, fog: bool) -> Option<SavedGame> {
+    // The current generator version always builds.
+    let puzzle = generate(seed, level, GENERATOR_VERSION).ok()?;
+    Some(if fog {
+        SavedGame::fogged(puzzle)
+    } else {
+        SavedGame::new(puzzle)
+    })
+}
+
+/// The game a request asks for, as text.
 fn answer(request: &str) -> Option<String> {
+    let (request, fog) = match request.strip_suffix(FOG) {
+        Some(request) => (request, true),
+        None => (request, false),
+    };
     let (level, seed) = request.split_once(' ')?;
     let level = LEVELS.into_iter().find(|&known| name(known) == level)?;
-    let puzzle = generate(seed.parse().ok()?, level, GENERATOR_VERSION).ok()?;
-    Some(puzzle.to_json())
+    Some(new_game(level, seed.parse().ok()?, fog)?.to_json())
 }
 
 /// The boards in hand. One board of each difficulty is always either here or
 /// on its way, so each board taken from here must be asked for again.
 #[derive(Default)]
 pub struct Pool {
-    ready: [Option<Puzzle>; 3],
+    ready: [Option<SavedGame>; 3],
     wanted: Option<Difficulty>,
 }
 
@@ -49,7 +67,7 @@ impl Pool {
 
     /// A player asks for a board. Returns it if one is ready, and otherwise
     /// remembers to hand over the next one.
-    pub fn take(&mut self, level: Difficulty) -> Option<Puzzle> {
+    pub fn take(&mut self, level: Difficulty) -> Option<SavedGame> {
         let ready = self.ready[level as usize].take();
         self.wanted = ready.is_none().then_some(level);
         ready
@@ -57,13 +75,13 @@ impl Pool {
 
     /// A board has been made. Returns it if a player is waiting for it, and
     /// otherwise keeps it.
-    pub fn arrived(&mut self, puzzle: Puzzle) -> Option<Puzzle> {
-        let level = puzzle.difficulty;
+    pub fn arrived(&mut self, board: SavedGame) -> Option<SavedGame> {
+        let level = board.puzzle.difficulty;
         if self.wanted == Some(level) {
             self.wanted = None;
-            return Some(puzzle);
+            return Some(board);
         }
-        self.ready[level as usize] = Some(puzzle);
+        self.ready[level as usize] = Some(board);
         None
     }
 }
@@ -71,7 +89,7 @@ impl Pool {
 /// What the page hears from its worker.
 pub enum News {
     Ready,
-    Board(Puzzle),
+    Board(Box<SavedGame>),
     /// The worker cannot be used.
     Failed,
 }
@@ -108,7 +126,8 @@ impl Worker {
         let onmessage = Closure::<dyn Fn(JsValue)>::new(move |event| {
             hear(match text_of(&event) {
                 Some(text) if text == READY => News::Ready,
-                Some(text) => Puzzle::from_json(&text).map_or(News::Failed, News::Board),
+                Some(text) => SavedGame::from_json(&text)
+                    .map_or(News::Failed, |board| News::Board(Box::new(board))),
                 None => News::Failed,
             });
         });
@@ -117,9 +136,9 @@ impl Worker {
         Some(Worker(worker))
     }
 
-    pub fn ask(&self, level: Difficulty, seed: u64) {
+    pub fn ask(&self, level: Difficulty, seed: u64, fog: bool) {
         // A worker that cannot be reached reports it through `onerror`.
-        post(&self.0, &request(level, seed));
+        post(&self.0, &request(level, seed, fog));
     }
 }
 
@@ -140,17 +159,22 @@ pub fn serve() {
 mod tests {
     use super::*;
 
-    fn puzzle(level: Difficulty, seed: u64) -> Puzzle {
-        generate(seed, level, GENERATOR_VERSION).expect("a board")
+    fn board(level: Difficulty, seed: u64) -> SavedGame {
+        new_game(level, seed, false).expect("a board")
     }
 
     #[test]
     fn a_request_is_answered_with_that_board() {
         for level in LEVELS {
-            let text = answer(&request(level, u64::MAX)).expect("an answer");
-            assert_eq!(Puzzle::from_json(&text), Ok(puzzle(level, u64::MAX)));
+            for fog in [false, true] {
+                let text = answer(&request(level, u64::MAX, fog)).expect("an answer");
+                let game = new_game(level, u64::MAX, fog).expect("a board");
+                assert_eq!(SavedGame::from_json(&text), Ok(game));
+            }
+            let fogged = new_game(level, u64::MAX, true).expect("a board");
+            assert_ne!(fogged, board(level, u64::MAX));
         }
-        for bad in ["", "Easy", "Easy x", "Fiendish 1"] {
+        for bad in ["", "Easy", "Easy x", "Fiendish 1", "Easy fog"] {
             assert_eq!(answer(bad), None, "{bad}");
         }
     }
@@ -158,10 +182,10 @@ mod tests {
     #[test]
     fn a_ready_board_is_taken_once() {
         let mut pool = Pool::default();
-        assert_eq!(pool.arrived(puzzle(Difficulty::Easy, 1)), None);
+        assert_eq!(pool.arrived(board(Difficulty::Easy, 1)), None);
         assert_eq!(
             pool.take(Difficulty::Easy),
-            Some(puzzle(Difficulty::Easy, 1))
+            Some(board(Difficulty::Easy, 1))
         );
         assert_eq!(pool.wanted(), None);
         assert_eq!(pool.take(Difficulty::Easy), None);
@@ -174,8 +198,8 @@ mod tests {
         assert_eq!(pool.take(Difficulty::Hard), None);
         assert_eq!(pool.take(Difficulty::Medium), None);
         // Hard is no longer wanted, so it is kept.
-        assert_eq!(pool.arrived(puzzle(Difficulty::Hard, 1)), None);
-        let medium = puzzle(Difficulty::Medium, 1);
+        assert_eq!(pool.arrived(board(Difficulty::Hard, 1)), None);
+        let medium = board(Difficulty::Medium, 1);
         assert_eq!(pool.arrived(medium.clone()), Some(medium));
         assert_eq!(pool.wanted(), None);
         assert!(pool.take(Difficulty::Hard).is_some());
