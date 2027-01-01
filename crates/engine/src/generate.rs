@@ -221,7 +221,7 @@ fn trimmed(shape: Vec<[Cell; 2]>) -> Vec<[Cell; 2]> {
 type Drawn = (BTreeMap<Cell, u8>, Vec<Placement>, Vec<Region>);
 
 /// The random choices. Every number is drawn as a `u32`, never a `usize`.
-struct Draw(ChaCha8Rng);
+pub(crate) struct Draw(ChaCha8Rng);
 
 impl Draw {
     fn new(seed: u64, difficulty: Difficulty) -> Draw {
@@ -229,6 +229,13 @@ impl Draw {
         // Each difficulty draws from its own stream, so one seed gives
         // unrelated boards.
         rng.set_stream(difficulty as u64);
+        Draw(rng)
+    }
+
+    /// Draws from a stream of the caller's own.
+    pub(crate) fn on_stream(seed: u64, stream: u64) -> Draw {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        rng.set_stream(stream);
         Draw(rng)
     }
 
@@ -272,7 +279,7 @@ impl Draw {
         self.below(100) < percent
     }
 
-    fn shuffle<T>(&mut self, items: &mut [T]) {
+    pub(crate) fn shuffle<T>(&mut self, items: &mut [T]) {
         for last in (1..items.len()).rev() {
             let other = self.below(last as u32 + 1) as usize;
             items.swap(last, other);

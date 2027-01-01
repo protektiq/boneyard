@@ -48,6 +48,16 @@ fn less_than_excludes_the_target() {
 }
 
 #[test]
+fn near_allows_one_either_way() {
+    assert_eq!(pair(Some(Rule::Near(7)), 3, 3), Met);
+    assert_eq!(pair(Some(Rule::Near(7)), 3, 4), Met);
+    assert_eq!(pair(Some(Rule::Near(7)), 4, 4), Met);
+    assert_eq!(pair(Some(Rule::Near(7)), 2, 3), Broken);
+    assert_eq!(pair(Some(Rule::Near(7)), 4, 5), Broken);
+    assert_eq!(pair(Some(Rule::Near(0)), 0, 1), Met);
+}
+
+#[test]
 fn all_equal_needs_matching_values() {
     assert_eq!(pair(Some(Rule::AllEqual), 5, 5), Met);
     assert_eq!(pair(Some(Rule::AllEqual), 5, 4), Broken);

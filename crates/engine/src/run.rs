@@ -4,17 +4,23 @@
 //!
 //! A domino locks when the next one is placed, and changing a locked domino
 //! costs a lift. Lifts carry from board to board. There is no undo or reset,
-//! which would take a move back for free.
+//! which would take a move back for free. Each solved board but the last
+//! offers a choice of [`powers`].
 
+mod powers;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
 
 use crate::{
-    Cell, Difficulty, Fog, GENERATOR_VERSION, Game, GenerateError, MoveError, Outline, Puzzle,
-    generate, generate_in,
+    Cell, Difficulty, Domino, Fog, GENERATOR_VERSION, Game, GenerateError, MoveError, Outline,
+    Puzzle, generate, generate_in,
 };
+
+pub use powers::{GAINED_LIFTS, Half, OFFERED, POWERS, Power, PowerError, power_offer};
 
 /// The lifts a run starts with.
 pub const STARTING_LIFTS: u32 = 10;
@@ -143,9 +149,18 @@ impl RunBoard {
 /// A run being played: its current board and what carries between boards.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
+    seed: u64,
     game: Game,
-    /// The only domino on the board that is not locked.
+    /// The domino that has not locked yet.
     newest: Option<usize>,
+    /// Dominoes an unlock has freed and that have not moved since.
+    freed: BTreeSet<usize>,
+    /// What each swapped domino on this board showed to begin with.
+    swapped: BTreeMap<usize, Domino>,
+    /// How many of each power are held.
+    held: BTreeMap<Power, u32>,
+    /// Whether this board's power has been chosen.
+    chosen: bool,
     lifts: u32,
     /// Which board of the run this is, from 1.
     number: u32,
@@ -153,11 +168,17 @@ pub struct Run {
 }
 
 impl Run {
-    /// Starts a run on its first board.
-    pub fn new(game: Game) -> Run {
+    /// Starts a run on its first board. The seed decides which powers are
+    /// offered, as it decides the boards in [`run_boards`].
+    pub fn new(seed: u64, game: Game) -> Run {
         Run {
+            seed,
             game,
             newest: None,
+            freed: BTreeSet::new(),
+            swapped: BTreeMap::new(),
+            held: BTreeMap::new(),
+            chosen: false,
             number: 1,
             lifts: STARTING_LIFTS,
             end: None,
@@ -173,7 +194,8 @@ impl Run {
         self.number
     }
 
-    /// Goes on to the next board once this one is solved, keeping the lifts.
+    /// Goes on to the next board once this one is solved and its power
+    /// chosen, keeping the lifts and powers.
     pub fn next_board(&mut self, game: Game) -> Result<(), RunError> {
         if self.end.is_some() {
             return Err(RunError::Over);
@@ -181,8 +203,14 @@ impl Run {
         if !self.game.is_solved() {
             return Err(RunError::NotSolved);
         }
+        if !self.chosen {
+            return Err(RunError::NotChosen);
+        }
         self.game = game;
         self.newest = None;
+        self.freed.clear();
+        self.swapped.clear();
+        self.chosen = false;
         self.number += 1;
         Ok(())
     }
@@ -198,7 +226,9 @@ impl Run {
 
     /// Whether changing this domino would cost a lift.
     pub fn is_locked(&self, index: usize) -> bool {
-        self.game.placement(index).is_some() && self.newest != Some(index)
+        self.game.placement(index).is_some()
+            && self.newest != Some(index)
+            && !self.freed.contains(&index)
     }
 
     /// [`Game::place`], at the cost of a lift if the domino is locked.
@@ -254,15 +284,20 @@ impl Run {
             Outcome::Free
         };
         self.game = next;
+        self.freed.remove(&index);
         if self.game.placement(index).is_some() {
             self.newest = Some(index);
         } else if self.newest == Some(index) {
             self.newest = None;
         }
+        self.check_won();
+        Ok(outcome)
+    }
+
+    fn check_won(&mut self) {
         if self.number == RUN_BOARDS && self.game.is_solved() {
             self.end = Some(RunEnd::Won);
         }
-        Ok(outcome)
     }
 }
 
@@ -296,6 +331,12 @@ pub enum RunError {
     Over,
     /// The next board was asked for before this one was solved.
     NotSolved,
+    /// The next board was asked for before a power was chosen.
+    NotChosen,
+    /// That power is not one of those on offer.
+    NotOffered,
+    NotHeld(Power),
+    Power(PowerError),
     Move(MoveError),
 }
 
@@ -304,6 +345,10 @@ impl fmt::Display for RunError {
         match self {
             RunError::Over => write!(f, "the run is over"),
             RunError::NotSolved => write!(f, "this board is not solved yet"),
+            RunError::NotChosen => write!(f, "choose a power first"),
+            RunError::NotOffered => write!(f, "that power is not on offer"),
+            RunError::NotHeld(_) => write!(f, "you do not have that power"),
+            RunError::Power(error) => error.fmt(f),
             RunError::Move(error) => error.fmt(f),
         }
     }

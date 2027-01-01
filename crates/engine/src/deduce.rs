@@ -660,6 +660,7 @@ impl Tally {
             Rule::GreaterThan(_) => true,
             Rule::AllEqual => self.seen.count_ones() <= 1,
             Rule::AllDifferent => !self.repeated,
+            Rule::Near(target) => self.sum <= target.saturating_add(1),
         }
     }
 
@@ -672,6 +673,7 @@ impl Tally {
             return match rule {
                 Rule::Sum(target) => self.sum == target,
                 Rule::GreaterThan(target) => self.sum > target,
+                Rule::Near(target) => self.sum.abs_diff(target) <= 1,
                 _ => true,
             };
         };

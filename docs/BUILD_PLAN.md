@@ -234,7 +234,7 @@ The aim is to match the existing prototype, now in Rust.
 
 **Done when:** the same seed gives the same run natively and in WebAssembly.
 
-### [ ] 20. Powers
+### [x] 20. Powers
 
 **Build:** after each board, choose one of three. Start with five: gain three lifts, reveal one fogged rule, swap a domino's value, relax one rule by one, and unlock the whole board once.
 
@@ -406,3 +406,9 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 19 | The run boss is a 15-domino ribcage; a seed that gives no board inside it moves to another seed drawn from its own, up to 8 | Larger or wider outlines often gave no board. About 1 seed in 60 needs a second, and that boss takes several seconds to build |
 | 2026-12-31 | 19 | A run's layout and boss outline belong to the generator version | They change what a run seed means |
 | 2026-12-31 | 19 | Lifts carry from board to board, and solving the eighth wins the run | One stock of lifts is what makes the run a run |
+| 2026-12-31 | 20 | After each board but the last, a run offers three of the five powers, drawn from the run seed and board number, and one must be taken before the next board | "Choose one of three"; solving the last board ends the run |
+| 2026-12-31 | 20 | Gained lifts are added at once; the other four are held until used, and a refused use keeps the charge. Offers are stored in `seeds_offers_v2.txt` | A reveal or an unlock is only worth something at the right moment |
+| 2026-12-31 | 20 | Relax turns an exact sum into a new rule, `Near` (within 1), and moves a limit out by 1. Match, differ, and hidden rules cannot be relaxed | Each looser rule accepts everything the old one did, so no solution is lost |
+| 2026-12-31 | 20 | Swap changes one half of any domino to any value, locked or not, and the original can be put back for free | Refusing unsolvable swaps would refuse nearly all of them; taking it back keeps the board solvable |
+| 2026-12-31 | 20 | Unlock gives every domino then on the board one free change, after which it locks as usual | Room to fix several mistakes without switching locks off |
+| 2026-12-31 | 20 | Held powers do not stop a run ending when a lift is needed with none left, and reveal may be spent on a hidden region that turns out to have no rule | Keeps the chunk 18 rule, and fog does not say which regions have rules |

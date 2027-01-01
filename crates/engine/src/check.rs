@@ -64,6 +64,7 @@ fn holds(rule: Rule, values: &[u8]) -> bool {
         Rule::LessThan(target) => sum() < target,
         Rule::AllEqual => values.windows(2).all(|pair| pair[0] == pair[1]),
         Rule::AllDifferent => values.iter().collect::<BTreeSet<_>>().len() == values.len(),
+        Rule::Near(target) => sum().abs_diff(target) <= 1,
     }
 }
 

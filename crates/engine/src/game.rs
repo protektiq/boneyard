@@ -103,6 +103,21 @@ impl Game {
         self.board.regions()[region].rule
     }
 
+    /// Shows a region's rule. The region must exist.
+    pub(crate) fn reveal(&mut self, region: usize) {
+        self.revealed[region] = true;
+    }
+
+    /// Changes the rule of a region that exists.
+    pub(crate) fn set_rule(&mut self, region: usize, rule: Rule) {
+        self.board.set_rule(region, rule);
+    }
+
+    /// Changes what is on a domino that exists. It stays where it is.
+    pub(crate) fn set_domino(&mut self, index: usize, domino: Domino) {
+        self.dominoes[index] = domino;
+    }
+
     /// Keeps everything `later` has revealed, as undo must.
     pub(crate) fn keep_revealed(&mut self, later: &Game) {
         for (mine, &theirs) in self.revealed.iter_mut().zip(&later.revealed) {

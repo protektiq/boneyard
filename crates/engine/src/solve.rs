@@ -55,6 +55,10 @@ impl Area {
                 low = low.max(need);
                 high = high.min(need);
             }
+            Some(Rule::Near(target)) => {
+                low = low.max(target.saturating_sub(1).saturating_sub(self.sum));
+                high = high.min(target.saturating_add(1).checked_sub(self.sum)?);
+            }
             Some(Rule::GreaterThan(target)) => {
                 low = low.max(target.saturating_add(1).saturating_sub(self.sum));
             }

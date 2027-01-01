@@ -25,7 +25,8 @@ pub use generate::{Difficulty, GENERATOR_VERSION, GenerateError, Puzzle, generat
 pub use history::History;
 pub use json::{FORMAT_VERSION, JsonError};
 pub use run::{
-    BuiltBoard, Outcome, RUN_BOARDS, Run, RunBoard, RunEnd, RunError, STARTING_LIFTS, run_boards,
+    BuiltBoard, GAINED_LIFTS, Half, OFFERED, Outcome, POWERS, Power, PowerError, RUN_BOARDS, Run,
+    RunBoard, RunEnd, RunError, STARTING_LIFTS, power_offer, run_boards,
 };
 pub use save::{SAVE_VERSION, SavedGame};
 pub use shape::{Outline, OutlineError};

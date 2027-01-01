@@ -14,6 +14,7 @@ pub fn tag_text(rule: Rule) -> String {
         Rule::LessThan(target) => format!("<{target}"),
         Rule::AllEqual => "=".to_string(),
         Rule::AllDifferent => "≠".to_string(),
+        Rule::Near(target) => format!("{target}±1"),
     }
 }
 
@@ -25,6 +26,7 @@ pub fn tag_label(rule: Rule, region: &Region) -> String {
         Rule::LessThan(target) => format!("Adds up to less than {target}"),
         Rule::AllEqual => "Every half matches".to_string(),
         Rule::AllDifferent => "Every half differs".to_string(),
+        Rule::Near(target) => format!("Adds up to {target}, give or take 1"),
     };
     format!("{rule}: {}", cell_list(region))
 }
@@ -139,9 +141,10 @@ mod tests {
             Rule::LessThan(7),
             Rule::AllEqual,
             Rule::AllDifferent,
+            Rule::Near(7),
         ]
         .map(tag_text);
-        assert_eq!(text, ["7", ">7", "<7", "=", "≠"]);
+        assert_eq!(text, ["7", ">7", "<7", "=", "≠", "7±1"]);
     }
 
     #[test]

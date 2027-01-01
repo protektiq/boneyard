@@ -172,6 +172,7 @@ fn describe(built: &FogBoard) -> String {
                 Rule::LessThan(n) => format!("<{n}"),
                 Rule::AllEqual => "same".into(),
                 Rule::AllDifferent => "different".into(),
+                Rule::Near(n) => format!("{n}±1"),
             };
             let lit = if built.fog.is_lit(index) { "*" } else { "" };
             Some(format!("{}{lit} {rule}", name(index)))

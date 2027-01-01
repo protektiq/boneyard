@@ -11,7 +11,8 @@
 use std::fmt::Write;
 
 use engine::{
-    Difficulty, GENERATOR_VERSION, Outline, Puzzle, Rule, generate, generate_in, run_boards,
+    Difficulty, GENERATOR_VERSION, Outline, Puzzle, RUN_BOARDS, Rule, generate, generate_in,
+    power_offer, run_boards,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -30,6 +31,9 @@ const STORED_FOG: [(u32, &str); 1] = [(2, include_str!("data/seeds_fog_v2.txt"))
 
 /// Every board of a few runs.
 const STORED_RUN: [(u32, &str); 1] = [(2, include_str!("data/seeds_run_v2.txt"))];
+
+/// The powers offered after each board of the same runs.
+const STORED_OFFERS: &str = include_str!("data/seeds_offers_v2.txt");
 
 /// Seed 26 is one whose boss needs a second seed.
 const RUN_SEEDS: [u64; 7] = [
@@ -94,6 +98,7 @@ fn describe(puzzle: &Puzzle) -> String {
             Some(Rule::LessThan(n)) => write!(line, "<{n}").unwrap(),
             Some(Rule::AllEqual) => line.push('='),
             Some(Rule::AllDifferent) => line.push('!'),
+            Some(Rule::Near(n)) => write!(line, "~{n}").unwrap(),
         }
     }
     line.push_str(" |");
@@ -177,4 +182,18 @@ fn stored_seeds_still_give_the_same_runs() {
         }
         assert_eq!(stored.next(), None);
     }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+fn stored_seeds_still_give_the_same_offers() {
+    let mut stored = STORED_OFFERS.lines();
+    for seed in RUN_SEEDS {
+        let mut line = format!("{seed} |");
+        for number in 1..RUN_BOARDS {
+            write!(line, " {:?}", power_offer(seed, number)).unwrap();
+        }
+        assert_eq!(Some(line.as_str()), stored.next());
+    }
+    assert_eq!(stored.next(), None);
 }

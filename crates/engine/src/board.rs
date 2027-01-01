@@ -32,6 +32,9 @@ pub enum Rule {
     LessThan(u32),
     AllEqual,
     AllDifferent,
+    /// The values add up to this, give or take one. No board is generated
+    /// with it: it is an exact sum that a run's power has relaxed.
+    Near(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +73,11 @@ impl Board {
 
     pub fn regions(&self) -> &[Region] {
         &self.regions
+    }
+
+    /// Changes the rule of a region that exists.
+    pub(crate) fn set_rule(&mut self, region: usize, rule: Rule) {
+        self.regions[region].rule = Some(rule);
     }
 
     pub fn contains(&self, cell: Cell) -> bool {

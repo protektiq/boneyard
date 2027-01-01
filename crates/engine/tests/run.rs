@@ -15,7 +15,7 @@ fn cell(row: u8, col: u8) -> Cell {
 /// Room for three dominoes and then some, so the board is never full.
 fn run() -> Run {
     let board = board(&["aaaa", "aaaa", "aaaa"], &[]);
-    Run::new(Game::new(board, tray("12 34 56")))
+    Run::new(0, Game::new(board, tray("12 34 56")))
 }
 
 /// A run with dominoes 0 and 1 on the board, so 0 is locked.
@@ -156,7 +156,7 @@ fn a_player_can_give_up() {
 #[test]
 fn a_solved_board_is_frozen() {
     let board = board(&["aa"], &[]);
-    let mut run = Run::new(Game::new(board, tray("12")));
+    let mut run = Run::new(0, Game::new(board, tray("12")));
     run.place(0, cell(0, 0)).expect("fits");
     assert!(run.game().is_solved());
     assert_eq!(run.remove(0), Err(RunError::Move(MoveError::Solved)));
@@ -169,27 +169,34 @@ fn small() -> Game {
     Game::new(board(&["aa"], &[]), tray("12"))
 }
 
+/// Takes the first power offered, as a run must before its next board.
+fn choose_one(run: &mut Run) {
+    let offer = run.offer().expect("the board is solved");
+    run.choose(offer[0]).expect("offered");
+}
+
 #[test]
 fn solving_a_board_leads_to_the_next_with_the_same_lifts() {
     let mut run = two_down();
     assert_eq!(run.rotate(0), Ok(Outcome::Lifted));
     assert_eq!(run.next_board(small()), Err(RunError::NotSolved));
 
-    let mut run = Run::new(small());
+    let mut run = Run::new(0, small());
     assert_eq!(run.board_number(), 1);
     run.place(0, cell(0, 0)).expect("fits");
     assert_eq!(run.end(), None);
+    choose_one(&mut run);
     let board = board(&["aaaa"], &[]);
     assert_eq!(run.next_board(Game::new(board, tray("12 34"))), Ok(()));
     assert_eq!(run.board_number(), 2);
-    assert_eq!(run.lifts(), STARTING_LIFTS);
+    assert!(run.lifts() >= STARTING_LIFTS);
     assert!(!run.is_locked(0));
 }
 
 #[test]
 fn lifts_spent_on_one_board_stay_spent_on_the_next() {
     let board = board(&["aaaa"], &[]);
-    let mut run = Run::new(Game::new(board, tray("12 34")));
+    let mut run = Run::new(0, Game::new(board, tray("12 34")));
     run.place(0, cell(0, 0)).expect("fits");
     run.place(1, cell(0, 2)).expect("fits");
     // Solved, so nothing more can move.
@@ -203,11 +210,12 @@ fn lifts_spent_on_one_board_stay_spent_on_the_next() {
 
 #[test]
 fn solving_the_eighth_board_wins_the_run() {
-    let mut run = Run::new(small());
+    let mut run = Run::new(0, small());
     for number in 1..RUN_BOARDS {
         assert_eq!(run.board_number(), number);
         run.place(0, cell(0, 0)).expect("fits");
         assert_eq!(run.end(), None);
+        choose_one(&mut run);
         run.next_board(small()).expect("solved");
     }
     run.place(0, cell(0, 0)).expect("fits");
@@ -219,7 +227,7 @@ fn solving_the_eighth_board_wins_the_run() {
 
 #[test]
 fn a_run_that_has_ended_has_no_next_board() {
-    let mut run = Run::new(small());
+    let mut run = Run::new(0, small());
     run.place(0, cell(0, 0)).expect("fits");
     assert!(run.give_up());
     assert_eq!(run.next_board(small()), Err(RunError::Over));

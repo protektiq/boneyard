@@ -1,0 +1,7 @@
+0 | [Unlock, Relax, Reveal] [SwapValue, Unlock, Relax] [Relax, SwapValue, Reveal] [SwapValue, Unlock, Relax] [GainLifts, Unlock, Relax] [SwapValue, Unlock, Relax] [GainLifts, Reveal, SwapValue]
+1 | [Relax, Unlock, Reveal] [Unlock, Reveal, GainLifts] [Reveal, SwapValue, GainLifts] [Relax, Reveal, GainLifts] [SwapValue, GainLifts, Unlock] [SwapValue, Reveal, Unlock] [Reveal, GainLifts, SwapValue]
+26 | [Reveal, Relax, GainLifts] [Reveal, GainLifts, SwapValue] [SwapValue, Relax, Reveal] [GainLifts, Reveal, Relax] [SwapValue, Reveal, Relax] [Relax, Unlock, GainLifts] [Reveal, Unlock, SwapValue]
+42 | [Unlock, Reveal, GainLifts] [Relax, SwapValue, Reveal] [GainLifts, SwapValue, Unlock] [GainLifts, Reveal, Relax] [Reveal, GainLifts, Relax] [SwapValue, Unlock, GainLifts] [SwapValue, GainLifts, Relax]
+4294967296 | [Reveal, Relax, GainLifts] [Reveal, Relax, Unlock] [GainLifts, Unlock, Reveal] [Relax, Reveal, SwapValue] [SwapValue, Unlock, Reveal] [Relax, SwapValue, Unlock] [SwapValue, Reveal, GainLifts]
+81985529216486895 | [Unlock, Reveal, Relax] [GainLifts, SwapValue, Relax] [SwapValue, Reveal, Relax] [Relax, Unlock, SwapValue] [Unlock, Reveal, SwapValue] [GainLifts, Relax, Unlock] [GainLifts, Unlock, Relax]
+18446744073709551615 | [Relax, Unlock, Reveal] [Unlock, Reveal, GainLifts] [Relax, GainLifts, Unlock] [GainLifts, Relax, Reveal] [Relax, GainLifts, Reveal] [SwapValue, Reveal, GainLifts] [Relax, Unlock, SwapValue]

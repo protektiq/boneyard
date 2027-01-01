@@ -153,6 +153,7 @@ fn boards_use_every_kind_of_rule() {
                 Some(engine::Rule::LessThan(_)) => "less",
                 Some(engine::Rule::AllEqual) => "equal",
                 Some(engine::Rule::AllDifferent) => "different",
+                Some(engine::Rule::Near(_)) => panic!("no board is generated with a relaxed rule"),
             };
             *seen.entry(kind).or_insert(0) += 1;
         }
