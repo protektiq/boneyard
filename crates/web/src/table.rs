@@ -14,6 +14,7 @@ use crate::clock::{self, Clock};
 use crate::draw;
 use crate::play::{aim, arrow_target, covered};
 use crate::store;
+use crate::story::{Afterword, Story};
 
 /// The stylesheet's class for each region color.
 const TONE_CLASSES: [&str; draw::TONES] = [
@@ -464,6 +465,9 @@ pub fn PlayTable(
     kept_as: String,
     /// Called when the board is solved, and when a solved board is shown.
     on_solved: Callback<()>,
+    /// Told while the board is solved.
+    #[prop(optional)]
+    story: Option<Story>,
 ) -> impl IntoView {
     let game = saved.history.game();
     let board = game.board().clone();
@@ -654,6 +658,14 @@ pub fn PlayTable(
         <p class="message" class:solved=move || table.solved() role="status">
             {move || table.message()}
         </p>
+        <div role="status">
+            {move || {
+                story
+                    .clone()
+                    .filter(|_| table.solved())
+                    .map(|story| view! { <Afterword story/> })
+            }}
+        </div>
         <div class="table" class:solved=move || table.solved() node_ref=table.root>
             <section class="sheet" aria-label="Board">
                 <div
@@ -813,6 +825,8 @@ fn Bone(domino: Domino, facing: impl Fn() -> Direction + Send + 'static) -> impl
         >
             <rect x="2" y="2" width="196" height="96" rx="12"/>
             <line x1="100" y1="12" x2="100" y2="88"/>
+            // Cracks in the bone set, clear of where pips go.
+            <path class="wear" d="M8 22l9-4 4-10M192 72l-8 6-1 14M91 6l5 7-2 7"/>
             {pips}
         </svg>
     }

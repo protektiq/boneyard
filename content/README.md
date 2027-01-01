@@ -2,7 +2,7 @@ World files: maps, boards, and story text.
 
 ## World files
 
-One JSON file per world. `boards` are in the order they are played, and `boss` comes after them. Each board is built from what the file says, and is dealt in fog:
+One JSON file per world. `boards` are in the order they are played, and `boss` comes after them. `ending` is a list of paragraphs told once the boss is solved, and `reward` is the line that announces the bone set; both may be left out. Each board is built from what the file says, and is dealt in fog:
 
 | Field | Meaning |
 | --- | --- |
@@ -11,6 +11,7 @@ One JSON file per world. `boards` are in the order they are played, and `boss` c
 | `seed` | Which board of that difficulty |
 | `generator_version` | The generator that made the choice. Keep it with the seed. |
 | `outline` | Optional, for a shaped board: one string per row, `#` for a cell and `.` for a gap |
+| `story` | Optional. A line or two told once the board is solved |
 | `after` | Optional. The boards that lead here, each listed earlier in the file. Solving any one of them opens this board; without `after` it is open from the start |
 
 The map draws one row for each step from the start, so boards that follow the same board sit side by side.

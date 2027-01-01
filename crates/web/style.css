@@ -541,6 +541,72 @@ button[aria-disabled="true"] {
   fill: var(--ink);
 }
 
+/* The bone set, earned in the Catacombs: old bone, rounded ends, cracks, and a
+   seam mended with gold. Pips stay dark and crisp. */
+.domino .wear {
+  display: none;
+}
+
+.bone-set .domino rect {
+  rx: 32px;
+  fill: #e6d2a2;
+  stroke: #3d2a14;
+}
+
+.bone-set .domino line {
+  stroke: #9c7414;
+  stroke-width: 7;
+}
+
+.bone-set .domino circle {
+  fill: #2c1a08;
+  stroke: #fff4d6;
+  stroke-width: 2;
+}
+
+.bone-set .domino .wear {
+  display: inline;
+  fill: none;
+  stroke: #7a5c30;
+  stroke-width: 2;
+}
+
+/* A story beat: two rules and large type, like the opening of an article. */
+.story {
+  max-width: 34em;
+  margin: 4px auto 20px;
+  padding: 12px 16px;
+  border-top: 3px double var(--ink);
+  border-bottom: 1px solid var(--ink);
+  background: var(--sheet);
+  font: 16px/1.5 var(--serif);
+}
+
+.story p,
+.story h2 {
+  margin: 0 0 10px;
+}
+
+.story > :last-child {
+  margin-bottom: 0;
+}
+
+.story .beat {
+  font: italic 20px/1.4 var(--serif);
+}
+
+.story h2 {
+  padding-top: 10px;
+  border-top: 1px solid var(--ink);
+  font: 700 32px/1.1 var(--serif);
+}
+
+.story .reward {
+  padding-left: 10px;
+  border-left: 4px solid var(--magenta);
+  font-weight: 700;
+}
+
 .key {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

@@ -7,6 +7,7 @@ use leptos::web_sys::js_sys::Math;
 use crate::deal::{LEVELS, News, Pool, Worker, catacombs, name, new_game, world_game};
 use crate::map::{self, Map};
 use crate::store;
+use crate::story::Story;
 use crate::table::PlayTable;
 
 /// The engine takes no randomness of its own, so the page supplies each seed.
@@ -41,6 +42,15 @@ pub fn App(
     let sender = StoredValue::new_local(None::<Worker>);
     // Whether the next random board asked for should use `seed`.
     let fresh = StoredValue::new(false);
+    // The bone dominoes are worn only once the boss has earned them.
+    let chosen_set = RwSignal::new(store::bone_set());
+    let earned =
+        Memo::new(move |_| world.with_value(|world| progress.with(|p| world.reward_earned(p))));
+    let wearing = move || earned.get() && chosen_set.get();
+    let switch_set = move || {
+        chosen_set.update(|on| *on = !*on);
+        store::save_bone_set(chosen_set.get_untracked());
+    };
 
     let ask = move |level, seed| {
         sender.with_value(|sender| {
@@ -208,8 +218,9 @@ pub fn App(
         Screen::World(id, saved) => {
             let table = saved.map(|saved| {
                 let kept_as = store::world_board(&id);
+                let story = world.with_value(|world| Story::of(world, &id));
                 let on_solved = Callback::new(move |()| solved(id.clone()));
-                view! { <PlayTable saved=*saved kept_as on_solved/> }
+                view! { <PlayTable saved=*saved kept_as on_solved story/> }
             });
             view! {
                 <div class="back">
@@ -224,7 +235,7 @@ pub fn App(
     };
 
     view! {
-        <main>
+        <main class:bone-set=wearing>
             <header>
                 <div>
                     <h1>"Boneyard"</h1>
@@ -258,6 +269,22 @@ pub fn App(
                     >
                         "Catacombs"
                     </button>
+                    {move || {
+                        earned
+                            .get()
+                            .then(|| {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="set"
+                                        aria-pressed=move || chosen_set.get().to_string()
+                                        on:click=move |_| switch_set()
+                                    >
+                                        "Bone set"
+                                    </button>
+                                }
+                            })
+                    }}
                 </div>
                 <p class="readout seed">{heading}</p>
             </div>

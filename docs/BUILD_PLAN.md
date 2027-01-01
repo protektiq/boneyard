@@ -210,7 +210,7 @@ The aim is to match the existing prototype, now in Rust.
 
 **Done when:** both branches lead to the boss, locked boards cannot be opened, and progress survives a reload.
 
-### [ ] 17. Story and reward
+### [x] 17. Story and reward
 
 **Build:** a story line or two after each board, an ending, and a bone domino set unlocked by the boss. Drafted text goes in `content/` so it is easy to edit.
 
@@ -392,3 +392,7 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 16 | Each world board lists the boards that lead to it in `after`, and the engine says which are open and records only those. Solved boards are `Progress`, format version 1 | Unlock rules stay in the engine, and later worlds need no code |
 | 2026-12-31 | 16 | Each world board keeps its own game in storage, and the page reopens on the board or map it was left on | Moving around the map loses nothing, and `SavedGame` does not change |
 | 2026-12-31 | 16 | Removed `?fog`; fog boards are now the Catacombs boards. A saved random fog game still opens | The map deals fog, as chunk 14 intended |
+| 2026-12-31 | 17 | Story lines, the ending, and the line announcing the reward live in the world file; the new fields are optional, so it stays world version 1 | One file to edit, and older files still read |
+| 2026-12-31 | 17 | A story shows while its board is solved, above the board, and the boss adds the ending | It can be read again by reopening a solved board, and never appears early |
+| 2026-12-31 | 17 | The engine says the reward is earned once the boss is solved; it is not saved separately | Anyone who has already beaten the boss gets it |
+| 2026-12-31 | 17 | The bone set is a "Bone set" button on every screen, shown once earned, off until chosen, and kept in the browser. It only restyles the dominoes | It can be switched anywhere, and games and saves do not change |

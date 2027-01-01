@@ -7,6 +7,7 @@ mod draw;
 mod map;
 mod play;
 mod store;
+mod story;
 mod table;
 
 pub use app::{App, random_seed};

@@ -23,6 +23,10 @@ pub struct World {
     /// In the order they are meant to be played.
     pub boards: Vec<WorldBoard>,
     pub boss: WorldBoard,
+    /// Told once the boss is solved, a paragraph at a time.
+    pub ending: Vec<String>,
+    /// Announces what solving the boss earns.
+    pub reward: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +40,8 @@ pub struct WorldBoard {
     /// The boards that lead here. Solving any one of them opens this board,
     /// and a board that none leads to is open from the start.
     pub after: Vec<String>,
+    /// Told once this board is solved. Empty for no story.
+    pub story: String,
 }
 
 /// The version written into saved progress.
@@ -194,6 +200,10 @@ struct WorldData {
     name: String,
     boards: Vec<BoardData>,
     boss: BoardData,
+    #[serde(default)]
+    ending: Vec<String>,
+    #[serde(default)]
+    reward: String,
 }
 
 #[derive(Deserialize)]
@@ -207,6 +217,8 @@ struct BoardData {
     outline: Option<Vec<String>>,
     #[serde(default)]
     after: Vec<String>,
+    #[serde(default)]
+    story: String,
 }
 
 impl BoardData {
@@ -229,6 +241,7 @@ impl BoardData {
             generator_version: self.generator_version,
             outline,
             after: self.after,
+            story: self.story,
         })
     }
 }
@@ -254,6 +267,8 @@ impl World {
                 .map(BoardData::board)
                 .collect::<Result<_, _>>()?,
             boss: data.boss.board()?,
+            ending: data.ending,
+            reward: data.reward,
         };
         let mut ids = BTreeSet::new();
         if let Some(repeated) = world.all().find(|board| !ids.insert(&board.id)) {
@@ -279,6 +294,11 @@ impl World {
 
     pub fn board(&self, id: &str) -> Option<&WorldBoard> {
         self.all().find(|board| board.id == id)
+    }
+
+    /// Whether the world's reward has been earned, which takes the boss.
+    pub fn reward_earned(&self, progress: &Progress) -> bool {
+        progress.is_solved(&self.boss.id)
     }
 
     /// Whether a board may be played: it has been solved, no path leads to it,

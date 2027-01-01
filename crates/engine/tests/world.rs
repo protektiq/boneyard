@@ -246,3 +246,42 @@ fn a_board_knows_its_own_puzzle() {
     let square = plain.build().unwrap().puzzle;
     assert!(!world.boss.made(&square), "the outline differs");
 }
+
+#[test]
+fn the_catacombs_tell_a_story_and_end_with_a_reward() {
+    let world = catacombs();
+    for board in world.all() {
+        assert!(!board.story.is_empty(), "{} says nothing", board.id);
+    }
+    assert!(!world.ending.is_empty());
+    assert!(!world.reward.is_empty());
+}
+
+#[test]
+fn story_text_reads_back_and_may_be_left_out() {
+    let boss = entry("b").replace('}', r#","story":"Down."}"#);
+    let text = file(&entry("a"), &boss).replace(
+        r#""name":"Test""#,
+        r#""name":"Test","ending":["Up.","Out."],"reward":"A set.""#,
+    );
+    let world = World::from_json(&text).unwrap();
+    assert_eq!(world.boards[0].story, "");
+    assert_eq!(world.boss.story, "Down.");
+    assert_eq!(world.ending, ["Up.", "Out."]);
+    assert_eq!(world.reward, "A set.");
+
+    let bare = World::from_json(&file(&entry("a"), &entry("b"))).unwrap();
+    assert!(bare.ending.is_empty() && bare.reward.is_empty());
+}
+
+#[test]
+fn the_reward_is_earned_by_solving_the_boss() {
+    let world = catacombs();
+    let mut progress = Progress::default();
+    for id in ["catacombs-1", "catacombs-2", "catacombs-3", "catacombs-5"] {
+        solve(&world, &mut progress, &[id]);
+        assert!(!world.reward_earned(&progress), "{id}");
+    }
+    solve(&world, &mut progress, &["catacombs-boss"]);
+    assert!(world.reward_earned(&progress));
+}

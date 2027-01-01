@@ -1,16 +1,22 @@
 {
   "version": 1,
   "name": "Catacombs",
+  "ending": [
+    "With the fog gone you can see the whole place at once. It was never a tomb. It is a workshop, and every shelf holds a set that somebody gave up on.",
+    "The skull offers you one that is finished, worn smooth and mended where it broke. You climb back up into a morning with two moons in it, and decide not to mention that."
+  ],
+  "reward": "The bone set is yours. Switch it on with the Bone set button, and it goes with you to every board.",
   "boards": [
-    { "id": "catacombs-1", "difficulty": "easy", "seed": 21, "generator_version": 2 },
-    { "id": "catacombs-2", "difficulty": "easy", "seed": 130, "generator_version": 2, "after": ["catacombs-1"] },
-    { "id": "catacombs-3", "difficulty": "medium", "seed": 65, "generator_version": 2, "after": ["catacombs-2"] },
-    { "id": "catacombs-4", "difficulty": "medium", "seed": 190, "generator_version": 2, "after": ["catacombs-2"] },
-    { "id": "catacombs-5", "difficulty": "medium", "seed": 79, "generator_version": 2, "after": ["catacombs-3"] },
-    { "id": "catacombs-6", "difficulty": "hard", "seed": 91, "generator_version": 2, "after": ["catacombs-4"] }
+    { "id": "catacombs-1", "story": "The stair ends in fog. Someone has left a lamp here, still warm, and five bones waiting to be put back.", "difficulty": "easy", "seed": 21, "generator_version": 2 },
+    { "id": "catacombs-2", "story": "The floor settles with a click. Ahead the passage splits, and both ways smell of rain that never fell this deep.", "difficulty": "easy", "seed": 130, "generator_version": 2, "after": ["catacombs-1"] },
+    { "id": "catacombs-3", "story": "A door no taller than your knee swings open onto a room far larger than the hill above it.", "difficulty": "medium", "seed": 65, "generator_version": 2, "after": ["catacombs-2"] },
+    { "id": "catacombs-4", "story": "The wall of names goes quiet. One stone has been mended with gold, and the mend is still soft.", "difficulty": "medium", "seed": 190, "generator_version": 2, "after": ["catacombs-2"] },
+    { "id": "catacombs-5", "story": "An eye in the ceiling closes, satisfied. Moonlight comes up through the floor to show you the last stair.", "difficulty": "medium", "seed": 79, "generator_version": 2, "after": ["catacombs-3"] },
+    { "id": "catacombs-6", "story": "The bell with no tongue rings once. Somewhere below, something large turns over to listen.", "difficulty": "hard", "seed": 91, "generator_version": 2, "after": ["catacombs-4"] }
   ],
   "boss": {
     "id": "catacombs-boss",
+    "story": "The last bone finds its place. The great skull breathes out, and every scrap of fog goes with the breath.",
     "after": ["catacombs-5", "catacombs-6"],
     "difficulty": "hard",
     "seed": 1,

@@ -13,6 +13,9 @@ const PLACE: &str = "boneyard.place";
 
 const PROGRESS: &str = "boneyard.progress.catacombs";
 
+/// `bone` while the bone dominoes are switched on.
+const SET: &str = "boneyard.set";
+
 /// The key of the game on one board of a world.
 pub fn world_board(id: &str) -> String {
     format!("boneyard.board.{id}")
@@ -67,4 +70,13 @@ pub fn progress() -> Progress {
 
 pub fn save_progress(progress: &Progress) {
     write(PROGRESS, &progress.to_json());
+}
+
+/// Whether the player last chose the bone dominoes.
+pub fn bone_set() -> bool {
+    read(SET).as_deref() == Some("bone")
+}
+
+pub fn save_bone_set(on: bool) {
+    write(SET, if on { "bone" } else { "" });
 }

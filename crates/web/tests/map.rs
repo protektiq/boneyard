@@ -88,10 +88,12 @@ async fn only_open_boards_can_be_opened() {
     frame.remove();
 }
 
-/// The first board with every domino down but the last, which is turned to
+/// A board with every domino down but the last, which is turned to
 /// face the way it goes.
-fn one_move_left() -> SavedGame {
-    let puzzle = catacombs().boards[0].build().expect("a board").puzzle;
+fn one_move_left(id: &str) -> SavedGame {
+    let world = catacombs();
+    let entry = world.board(id).expect("in the world");
+    let puzzle = entry.build().expect("a board").puzzle;
     let mut saved = SavedGame::fogged(puzzle.clone());
     let last = puzzle.dominoes.len() - 1;
     for index in 0..=last {
@@ -158,7 +160,7 @@ async fn place_last(document: &JsValue, index: usize) {
 
 #[wasm_bindgen_test]
 async fn solving_a_board_opens_the_next_and_is_kept() {
-    let saved = one_move_left();
+    let saved = one_move_left("catacombs-1");
     let last = saved.puzzle.dominoes.len() - 1;
     let (frame, document, mounted) = open_with(
         360,
@@ -258,4 +260,109 @@ async fn the_map_fits_without_nodes_overlapping() {
         }
         frame.remove();
     }
+}
+
+const SET: &str = "boneyard.set";
+
+fn text(document: &JsValue, selector: &str) -> String {
+    all(document, selector)
+        .iter()
+        .map(|element| get(element, "textContent").as_string().expect("text"))
+        .collect()
+}
+
+/// The color a domino's body is painted.
+fn domino_fill(document: &JsValue) -> String {
+    let window = get(document, "defaultView");
+    let body = &all(document, ".domino rect")[0];
+    let style = call(&window, "getComputedStyle", std::slice::from_ref(body));
+    get(&style, "fill").as_string().expect("a color")
+}
+
+fn wearing(document: &JsValue) -> bool {
+    !all(document, "main.bone-set").is_empty()
+}
+
+#[wasm_bindgen_test]
+async fn a_full_playthrough_ends_with_the_bone_set() {
+    let world = catacombs();
+    let mut entries = vec![(PLACE, "map".to_string())];
+    let keys: Vec<String> = (world.all())
+        .map(|board| format!("boneyard.board.{}", board.id))
+        .collect();
+    let mut last = Vec::new();
+    for (board, key) in world.all().zip(&keys) {
+        let saved = one_move_left(&board.id);
+        last.push(saved.puzzle.dominoes.len() - 1);
+        entries.push((key.as_str(), saved.to_json()));
+    }
+    let (frame, document, mounted) = open_with(360, &entries);
+    sleep(20).await;
+
+    for (board, last) in world.all().zip(last) {
+        let boss = board.id == world.boss.id;
+        assert!(all(&document, "button.set").is_empty(), "{}", board.id);
+        click(
+            &document,
+            &format!("button.node[data-board='{}']", board.id),
+        )
+        .await;
+        assert!(all(&document, ".story").is_empty(), "told too soon");
+        place_last(&document, last).await;
+        let story = text(&document, ".story");
+        assert!(story.contains(&board.story), "{}: {story}", board.id);
+        for line in world.ending.iter().chain([&world.reward]) {
+            assert_eq!(story.contains(line), boss, "{}: {line}", board.id);
+        }
+        if !boss {
+            click(&document, "button.to-map").await;
+        }
+    }
+
+    // Earned, and off until it is asked for.
+    assert!(!wearing(&document));
+    let plain = domino_fill(&document);
+    click(&document, "button.set").await;
+    assert!(wearing(&document));
+    assert_ne!(domino_fill(&document), plain);
+
+    // It is on wherever there are dominoes, and on the map it can be seen to be.
+    click(&document, "button.to-map").await;
+    assert_eq!(all(&document, "button.set[aria-pressed=true]").len(), 1);
+    click(&document, ".levels button").await;
+    assert!(wearing(&document));
+    assert_ne!(domino_fill(&document), plain);
+    assert!(all(&document, ".story").is_empty(), "a random board");
+    click(&document, "button.set").await;
+    assert_eq!(domino_fill(&document), plain);
+    drop(mounted);
+    frame.remove();
+}
+
+#[wasm_bindgen_test]
+async fn the_bone_set_is_remembered() {
+    let ids = [
+        "catacombs-1",
+        "catacombs-2",
+        "catacombs-3",
+        "catacombs-5",
+        "catacombs-boss",
+    ];
+    let (frame, document, _mounted) =
+        open_with(360, &[(PROGRESS, solved(&ids)), (SET, "bone".to_string())]);
+    sleep(20).await;
+    assert!(wearing(&document));
+    click(&document, "button.set").await;
+    let kept = call(&storage(), "getItem", &[SET.into()]);
+    assert_eq!(kept.as_string().as_deref(), Some(""));
+    frame.remove();
+}
+
+#[wasm_bindgen_test]
+async fn the_bone_set_cannot_be_had_before_the_boss() {
+    let (frame, document, _mounted) = open_with(360, &[(SET, "bone".to_string())]);
+    sleep(20).await;
+    assert!(!wearing(&document));
+    assert!(all(&document, "button.set").is_empty());
+    frame.remove();
 }
