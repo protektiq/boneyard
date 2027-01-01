@@ -45,7 +45,7 @@ impl SavedGame {
         SavedGame::untouched(puzzle, game)
     }
 
-    fn untouched(puzzle: Puzzle, game: Game) -> SavedGame {
+    pub(crate) fn untouched(puzzle: Puzzle, game: Game) -> SavedGame {
         SavedGame {
             puzzle,
             history: History::new(game),
@@ -68,7 +68,7 @@ impl SavedGame {
     }
 
     pub fn from_json(text: &str) -> Result<SavedGame, JsonError> {
-        let data: GameData = read(text)?;
+        let data: GameData = read(text, SAVE_VERSION)?;
         let puzzle = data.puzzle.puzzle()?;
         if data.past.len() != data.past_hidden.len() {
             return Err(JsonError::Damaged("the history is incomplete"));
@@ -77,9 +77,9 @@ impl SavedGame {
             .past
             .iter()
             .zip(&data.past_hidden)
-            .map(|(pieces, hidden)| set_out(&puzzle, pieces, hidden))
+            .map(|(pieces, hidden)| set_out(&puzzle.board, &puzzle.dominoes, pieces, hidden))
             .collect::<Result<Vec<_>, _>>()?;
-        let game = set_out(&puzzle, &data.pieces, &data.hidden)?;
+        let game = set_out(&puzzle.board, &puzzle.dominoes, &data.pieces, &data.hidden)?;
         Ok(SavedGame {
             puzzle,
             history: History::resume(game, past),
@@ -95,7 +95,7 @@ impl Puzzle {
     }
 
     pub fn from_json(text: &str) -> Result<Puzzle, JsonError> {
-        read::<PuzzleData>(text)?.puzzle()
+        read::<PuzzleData>(text, SAVE_VERSION)?.puzzle()
     }
 }
 
@@ -122,7 +122,7 @@ struct GameData {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PuzzleData {
+pub(crate) struct PuzzleData {
     version: u32,
     seed: u64,
     difficulty: Difficulty,
@@ -141,23 +141,23 @@ struct PlacedData {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PieceData {
+pub(crate) struct PieceData {
     facing: Direction,
     at: Option<Cell>,
 }
 
-fn write(data: &impl Serialize) -> String {
+pub(crate) fn write(data: &impl Serialize) -> String {
     serde_json::to_string(data).expect("only numbers, lists, and names")
 }
 
-fn read<T: DeserializeOwned>(text: &str) -> Result<T, JsonError> {
+pub(crate) fn read<T: DeserializeOwned>(text: &str, version: u32) -> Result<T, JsonError> {
     // A JSON array would otherwise be read as the fields in order.
     if !text.trim_start().starts_with('{') {
         return Err(JsonError::Syntax("expected a JSON object".into()));
     }
     let syntax = |error: serde_json::Error| JsonError::Syntax(error.to_string());
     let header: Header = serde_json::from_str(text).map_err(syntax)?;
-    if header.version != SAVE_VERSION {
+    if header.version != version {
         return Err(JsonError::Version(header.version));
     }
     serde_json::from_str(text).map_err(syntax)
@@ -192,7 +192,7 @@ impl From<&Puzzle> for PuzzleData {
 }
 
 impl PuzzleData {
-    fn puzzle(self) -> Result<Puzzle, JsonError> {
+    pub(crate) fn puzzle(self) -> Result<Puzzle, JsonError> {
         let damaged = JsonError::Damaged;
         if self.version != SAVE_VERSION {
             return Err(JsonError::Version(self.version));
@@ -249,7 +249,7 @@ impl PuzzleData {
     }
 }
 
-fn pieces(game: &Game) -> Vec<PieceData> {
+pub(crate) fn pieces(game: &Game) -> Vec<PieceData> {
     (0..game.dominoes().len())
         .filter_map(|index| {
             Some(PieceData {
@@ -260,7 +260,7 @@ fn pieces(game: &Game) -> Vec<PieceData> {
         .collect()
 }
 
-fn hidden(game: &Game) -> Vec<usize> {
+pub(crate) fn hidden(game: &Game) -> Vec<usize> {
     (0..game.board().regions().len())
         .filter(|&region| !game.is_revealed(region))
         .collect()
@@ -268,16 +268,21 @@ fn hidden(game: &Game) -> Vec<usize> {
 
 /// A game as it was saved: the regions that were fogged, and where each
 /// domino was.
-fn set_out(puzzle: &Puzzle, pieces: &[PieceData], hidden: &[usize]) -> Result<Game, JsonError> {
-    if pieces.len() != puzzle.dominoes.len() {
+pub(crate) fn set_out(
+    board: &Board,
+    dominoes: &[Domino],
+    pieces: &[PieceData],
+    hidden: &[usize],
+) -> Result<Game, JsonError> {
+    if pieces.len() != dominoes.len() {
         return Err(JsonError::Damaged("the tray is the wrong size"));
     }
-    let regions = puzzle.board.regions().len();
+    let regions = board.regions().len();
     if hidden.iter().any(|&region| region >= regions) {
         return Err(JsonError::Damaged("fog where there is no region"));
     }
     let lit = Fog::new((0..regions).filter(|region| !hidden.contains(region)));
-    let mut game = Game::fogged(puzzle.board.clone(), puzzle.dominoes.clone(), &lit);
+    let mut game = Game::fogged(board.clone(), dominoes.to_vec(), &lit);
     for (index, piece) in pieces.iter().enumerate() {
         game.restore(index, piece.facing, piece.at)
             .map_err(|_| JsonError::Damaged("a domino where none could be"))?;

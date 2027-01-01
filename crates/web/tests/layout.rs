@@ -6,12 +6,12 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use engine::{Difficulty, GENERATOR_VERSION, Puzzle, generate};
+use engine::{Difficulty, GENERATOR_VERSION, Puzzle, SavedGame, generate};
 use leptos::wasm_bindgen::JsValue;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
 mod common;
-use common::{all, call, get, number, open, rect};
+use common::{all, call, get, number, open, open_saved, rect};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
@@ -133,6 +133,39 @@ async fn a_size_button_deals_a_board_of_that_size() {
         assert_eq!(pressed.len(), 1);
         assert_eq!(pressed[0], all(&inner, "button")[button]);
     }
+    drop(mounted);
+    frame.remove();
+}
+
+#[wasm_bindgen_test]
+async fn an_upright_domino_on_the_board_is_two_cells_long() {
+    let puzzle = generate(1, Difficulty::Easy, GENERATOR_VERSION).expect("a board");
+    // The solution has dominoes both ways up.
+    let mut saved = SavedGame::new(puzzle);
+    let upright = (saved.puzzle.solution.iter())
+        .find_map(|placement| {
+            let [(a, _), (b, _)] = placement.halves();
+            (a.col == b.col).then(|| a.min(b))
+        })
+        .expect("an upright placement");
+    saved
+        .history
+        .act(|game| {
+            game.rotate(0)?;
+            game.place(0, upright)
+        })
+        .expect("fits");
+    let (frame, inner, mounted) = open_saved(360, &saved);
+
+    let size = |selector: &str| {
+        let rect = rect(&all(&inner, selector)[0]);
+        (number(&rect, "width"), number(&rect, "height"))
+    };
+    let (cell, _) = size(".cell");
+    let (width, height) = size(".board .domino");
+    assert!((height - (2.0 * cell - 6.0)).abs() < 1.0, "{height} long");
+    assert!((width - (cell - 3.0)).abs() < 1.0, "{width} wide");
+
     drop(mounted);
     frame.remove();
 }

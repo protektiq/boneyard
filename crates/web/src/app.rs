@@ -1,14 +1,17 @@
-//! The page: a choice of size or the Catacombs, and what was chosen.
+//! The page: a choice of size, the Catacombs, or a run, and what was chosen.
 
-use engine::{Difficulty, SavedGame};
+use engine::{Difficulty, RUN_BOARDS, Run, SavedGame, SavedRun};
 use leptos::prelude::*;
 use leptos::web_sys::js_sys::Math;
 
-use crate::deal::{LEVELS, News, Pool, Worker, catacombs, name, new_game, world_game};
+use crate::deal::{
+    LEVELS, News, Pool, Worker, catacombs, name, new_game, run_board, run_request, world_game,
+};
 use crate::map::{self, Map};
+use crate::run_start::RunStart;
 use crate::store;
 use crate::story::Story;
-use crate::table::PlayTable;
+use crate::table::{Play, PlayTable, RunActions};
 
 /// The engine takes no randomness of its own, so the page supplies each seed.
 pub fn random_seed() -> u64 {
@@ -23,6 +26,27 @@ enum Screen {
     Map,
     /// A board of the world. `None` until it is built.
     World(String, Option<Box<SavedGame>>),
+    /// A run's current board, or `None` where a run is started.
+    Run(Option<Box<SavedRun>>),
+}
+
+/// A run's board that has been asked for.
+#[derive(Clone)]
+struct Pending {
+    version: u32,
+    seed: u64,
+    /// The run it follows, or `None` for a new run's first board.
+    run: Option<Box<Run>>,
+}
+
+impl Pending {
+    fn number(&self) -> u32 {
+        self.run.as_ref().map_or(1, |run| run.board_number() + 1)
+    }
+
+    fn request(&self) -> String {
+        run_request(self.version, self.seed, self.number())
+    }
 }
 
 /// The seed and difficulty choose the first random board, unless the player
@@ -33,6 +57,9 @@ pub fn App(
     seed: u64,
     difficulty: Difficulty,
     #[prop(optional)] worker: Option<&'static str>,
+    /// How many boards a new run has. Tests play short ones.
+    #[prop(default = RUN_BOARDS)]
+    run_length: u32,
 ) -> impl IntoView {
     let world = StoredValue::new(catacombs());
     let progress = RwSignal::new(store::progress());
@@ -59,6 +86,70 @@ pub fn App(
             }
         });
     };
+    let pending = RwSignal::new(None::<Pending>);
+    // Puts the board a run was waiting for on the table.
+    let lay = move |wanted: Pending, board: Option<SavedGame>| {
+        pending.set(None);
+        let next = board.and_then(|board| {
+            let game = board.history.game().clone();
+            let run = match wanted.run {
+                Some(mut run) => {
+                    run.next_board(game).ok()?;
+                    *run
+                }
+                None => Run::short(wanted.seed, game, run_length),
+            };
+            Some(SavedRun {
+                run,
+                puzzle: board.puzzle,
+                started: false,
+                elapsed_ms: 0,
+            })
+        });
+        match next {
+            Some(next) => screen.set(Screen::Run(Some(Box::new(next)))),
+            None => failed.set(true),
+        }
+    };
+    let want = move |wanted: Pending| {
+        if worker.is_none() {
+            let board = run_board(wanted.version, wanted.seed, wanted.number());
+            lay(wanted, board);
+            return;
+        }
+        let request = wanted.request();
+        pending.set(Some(wanted));
+        sender.with_value(|sender| {
+            if let Some(sender) = sender {
+                sender.ask_run(&request);
+            }
+        });
+    };
+    // Asks for the board after a solved one, once its power has been taken.
+    let follow = move |run: Run, version: u32| {
+        let solved = run.game().is_solved() && run.offer().is_none();
+        if solved && run.end().is_none() {
+            want(Pending {
+                version,
+                seed: run.seed(),
+                run: Some(Box::new(run)),
+            });
+        }
+    };
+    // Goes to a run: the one left off, or where one is started.
+    let show_run = move |saved: Option<SavedRun>| {
+        pool.update(Pool::leave);
+        pending.set(None);
+        store::save_place("run");
+        let next = saved
+            .as_ref()
+            .map(|saved| (saved.run.clone(), saved.puzzle.generator_version));
+        screen.set(Screen::Run(saved.map(Box::new)));
+        if let Some((run, version)) = next {
+            follow(run, version);
+        }
+    };
+
     // Deals a board the pool handed over, and asks for the one to replace it.
     let deal = move |board: SavedGame| {
         ask(board.puzzle.difficulty, random_seed());
@@ -66,6 +157,7 @@ pub fn App(
     };
     let show_map = move || {
         pool.update(Pool::leave);
+        pending.set(None);
         store::save_place("map");
         screen.set(Screen::Map);
     };
@@ -76,6 +168,7 @@ pub fn App(
             return;
         }
         pool.update(Pool::leave);
+        pending.set(None);
         store::save_place(&id);
         // A save from before the world file changed is not this board.
         let mut saved = store::load(&store::world_board(&id)).filter(|saved| {
@@ -124,6 +217,13 @@ pub fn App(
                         }
                     });
                 }
+                if let Some(wanted) = pending.get_untracked() {
+                    sender.with_value(|sender| {
+                        if let Some(sender) = sender {
+                            sender.ask_run(&wanted.request());
+                        }
+                    });
+                }
                 let waiting = pool.with_untracked(Pool::wanted);
                 let mut levels = LEVELS;
                 levels.sort_by_key(|&level| Some(level) != waiting);
@@ -144,6 +244,12 @@ pub fn App(
                     screen.set(Screen::World(id, Some(board)));
                 }
             }
+            News::Run(request, board) => {
+                let wanted = pending.get_untracked().filter(|p| p.request() == request);
+                if let Some(wanted) = wanted {
+                    lay(wanted, Some(*board));
+                }
+            }
             News::Failed => failed.set(true),
         });
         failed.set(started.is_none());
@@ -151,6 +257,7 @@ pub fn App(
     }
     match place.as_str() {
         "" | "map" => {}
+        "run" => show_run(store::run()),
         id => {
             open(id.to_string());
         }
@@ -158,6 +265,7 @@ pub fn App(
 
     let choose = move |level| {
         store::save_place("");
+        pending.set(None);
         if worker.is_none() {
             screen.set(Screen::Random(new_game(level, random_seed()).map(Box::new)));
         } else if let Some(Some(board)) = pool.try_update(|pool| pool.take(level)) {
@@ -182,7 +290,8 @@ pub fn App(
             _ => None,
         })
     };
-    let adventuring = move || screen.with(|s| !matches!(s, Screen::Random(_)));
+    let adventuring = move || screen.with(|s| matches!(s, Screen::Map | Screen::World(..)));
+    let running = move || screen.with(|s| matches!(s, Screen::Run(_)));
     let heading = move || {
         screen.with(|screen| match screen {
             Screen::Random(_) => current().map(|(seed, _)| format!("seed {seed}")),
@@ -190,6 +299,10 @@ pub fn App(
             Screen::World(id, _) => {
                 Some(world.with_value(|world| format!("{}: {}", world.name, map::title(world, id))))
             }
+            Screen::Run(saved) => saved.as_ref().map(|saved| {
+                let run = &saved.run;
+                format!("Run: board {} of {}", run.board_number(), run.length())
+            }),
         })
     };
     let dealing = move || {
@@ -199,6 +312,9 @@ pub fn App(
         if screen.with(|s| matches!(s, Screen::World(_, None))) {
             return Some("Dealing the board…".to_string());
         }
+        if let Some(number) = pending.with(|p| p.as_ref().map(Pending::number)) {
+            return Some(format!("Dealing board {number} of the run…"));
+        }
         pool.with(Pool::wanted).map(|level| {
             let article = if level == Difficulty::Easy { "an" } else { "a" };
             format!("Dealing {article} {} board…", name(level))
@@ -207,8 +323,14 @@ pub fn App(
     let table = move || match screen.get() {
         Screen::Random(Some(saved)) => {
             let kept_as = store::GAME.to_string();
-            let on_solved = Callback::new(|()| {});
-            view! { <PlayTable saved=*saved kept_as on_solved/> }.into_any()
+            let SavedGame {
+                puzzle,
+                history,
+                started,
+                elapsed_ms,
+            } = *saved;
+            let play = Play::Free(history);
+            view! { <PlayTable puzzle play started elapsed_ms kept_as/> }.into_any()
         }
         Screen::Random(None) => ().into_any(),
         Screen::Map => view! {
@@ -220,7 +342,16 @@ pub fn App(
                 let kept_as = store::world_board(&id);
                 let story = world.with_value(|world| Story::of(world, &id));
                 let on_solved = Callback::new(move |()| solved(id.clone()));
-                view! { <PlayTable saved=*saved kept_as on_solved story/> }
+                let SavedGame {
+                    puzzle,
+                    history,
+                    started,
+                    elapsed_ms,
+                } = *saved;
+                let play = Play::Free(history);
+                view! {
+                    <PlayTable puzzle play started elapsed_ms kept_as on_solved story/>
+                }
             });
             view! {
                 <div class="back">
@@ -231,6 +362,31 @@ pub fn App(
                 {table}
             }
             .into_any()
+        }
+        Screen::Run(None) => {
+            let on_start = Callback::new(move |(version, seed)| {
+                want(Pending {
+                    version,
+                    seed,
+                    run: None,
+                });
+            });
+            view! { <RunStart on_start length=run_length/> }.into_any()
+        }
+        Screen::Run(Some(saved)) => {
+            let SavedRun {
+                run,
+                puzzle,
+                started,
+                elapsed_ms,
+            } = *saved;
+            let version = puzzle.generator_version;
+            let actions = RunActions {
+                on_next: Callback::new(move |run| follow(run, version)),
+                on_new: Callback::new(move |()| screen.set(Screen::Run(None))),
+            };
+            let play = Play::Run(Box::new(run));
+            view! { <PlayTable puzzle play started elapsed_ms run=actions/> }.into_any()
         }
     };
 
@@ -268,6 +424,16 @@ pub fn App(
                         on:click=move |_| show_map()
                     >
                         "Catacombs"
+                    </button>
+                    <button
+                        type="button"
+                        class="run-mode"
+                        aria-pressed=move || running().to_string()
+                        on:click=move |_| {
+                            show_run(store::run().filter(|saved| saved.run.end().is_none()));
+                        }
+                    >
+                        "Run"
                     </button>
                     {move || {
                         earned

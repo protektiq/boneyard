@@ -240,7 +240,7 @@ The aim is to match the existing prototype, now in Rust.
 
 **Done when:** each power has tests, and no power can make a solvable board unsolvable.
 
-### [ ] 21. Run screens
+### [x] 21. Run screens
 
 **Build:** start, between-board choice, and result screens. Show the seed with a copy button and accept a pasted seed.
 
@@ -412,3 +412,10 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 20 | Swap changes one half of any domino to any value, locked or not, and the original can be put back for free | Refusing unsolvable swaps would refuse nearly all of them; taking it back keeps the board solvable |
 | 2026-12-31 | 20 | Unlock gives every domino then on the board one free change, after which it locks as usual | Room to fix several mistakes without switching locks off |
 | 2026-12-31 | 20 | Held powers do not stop a run ending when a lift is needed with none left, and reveal may be spent on a hidden region that turns out to have no rule | Keeps the chunk 18 rule, and fog does not say which regions have rules |
+| 2026-12-31 | 21 | A run in progress is saved as `SavedRun`, format version 1 (`RUN_SAVE_VERSION`), under one storage key: the board as dealt and everything changed since | A reload comes back to the same run, and a changed rule or domino is checked to be one a power could have made |
+| 2026-12-31 | 21 | A run code is the generator version and seed, such as `2-1234`. A pasted bare number means the current version | An old seed must not deal other boards after an update |
+| 2026-12-31 | 21 | The engine can make a short run, won after its first few boards, and `App` takes the length | The browser tests play a run to a win without the boss. The page always deals eight |
+| 2026-12-31 | 21 | Held powers are used from buttons above the board: reveal and relax then pick a region on the board, and swap uses three menus | A power that is chosen has to be usable, and every control works by keyboard |
+| 2026-12-31 | 21 | The choice and the result show above the board, on the same page; the start screen is its own. A diamond marks a locked domino | The solved or lost board stays in view, and a lift is never spent without warning |
+| 2026-12-31 | 21 | A run cannot be restarted while one is going; giving up takes two presses | A stray press must not throw a run away |
+| 2026-12-31 | 21 | Fixed a stylesheet rule that drew upright dominoes on the board at half size and could scroll a 360 px page sideways; tags below 600 px are now 17 px tall, so they still clear the full-size pips | Found while checking the run screens |

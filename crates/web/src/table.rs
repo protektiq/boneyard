@@ -2,13 +2,24 @@
 
 use std::time::Duration;
 
-use engine::{Cell, Direction, Domino, Game, History, MoveError, Puzzle, RegionStatus, SavedGame};
+use engine::{
+    Cell, Direction, Domino, Game, History, Power, Puzzle, RegionStatus, SavedGame, SavedRun,
+};
 use leptos::ev::{KeyboardEvent, MouseEvent, PointerEvent};
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
 use leptos::wasm_bindgen::closure::Closure;
 use leptos::web_sys::js_sys::{Date, Function, Reflect};
 use leptos::web_sys::{Element, HtmlElement};
+
+mod play;
+mod run;
+
+pub use play::Play;
+pub use run::RunActions;
+
+use play::{Made, Move};
+use run::{Choice, Outcome, Powers, RunBar};
 
 use crate::clock::{self, Clock};
 use crate::draw;
@@ -65,11 +76,13 @@ struct Drag {
 
 #[derive(Clone, Copy)]
 struct Table {
-    /// The storage key the game is kept under.
+    /// The storage key a board of its own is kept under. A run has one key.
     slot: StoredValue<String>,
     on_solved: Callback<()>,
     puzzle: StoredValue<Puzzle>,
-    history: RwSignal<History>,
+    play: RwSignal<Play>,
+    /// The run's power that is waiting to be told what to act on.
+    armed: RwSignal<Option<Power>>,
     /// Whether a move has been made, which is what starts the clock.
     started: RwSignal<bool>,
     clock: RwSignal<Clock>,
@@ -105,8 +118,8 @@ impl Table {
 
     /// Runs the clock only while someone can be playing, and reads it.
     fn sync(self) {
-        let solved = self.history.with_untracked(|h| h.game().is_solved());
-        let running = self.started.get_untracked() && !solved && !self.hidden();
+        let over = self.play.with_untracked(Play::over);
+        let running = self.started.get_untracked() && !over && !self.hidden();
         let now = Date::now();
         let mut clock = self.clock.get_untracked();
         clock.set_running(running, now);
@@ -118,13 +131,25 @@ impl Table {
     fn save(self) {
         let elapsed = self.clock.get_untracked().elapsed(Date::now()) as u64;
         self.saved_second.set_value(elapsed / 1000);
-        let game = SavedGame {
-            puzzle: self.puzzle.get_value(),
-            history: self.history.get_untracked(),
-            started: self.started.get_untracked(),
-            elapsed_ms: elapsed,
-        };
-        self.slot.with_value(|slot| store::save(slot, &game));
+        let puzzle = self.puzzle.get_value();
+        let started = self.started.get_untracked();
+        match self.play.get_untracked() {
+            Play::Free(history) => {
+                let game = SavedGame {
+                    puzzle,
+                    history,
+                    started,
+                    elapsed_ms: elapsed,
+                };
+                self.slot.with_value(|slot| store::save(slot, &game));
+            }
+            Play::Run(run) => store::save_run(&SavedRun {
+                run: *run,
+                puzzle,
+                started,
+                elapsed_ms: elapsed,
+            }),
+        }
     }
 
     /// Reads the clock, and saves it each time it reaches a new second.
@@ -137,9 +162,9 @@ impl Table {
 
     /// The rules a move has brought out of the fog, as their tags read them.
     fn uncovered(self, next: &Game) -> String {
-        self.history.with_untracked(|history| {
+        self.play.with_untracked(|play| {
             (next.board().regions().iter().enumerate())
-                .filter(|&(number, _)| !history.game().is_revealed(number))
+                .filter(|&(number, _)| !play.game().is_revealed(number))
                 .filter_map(|(number, region)| {
                     let rule = next.visible_rule(number)?;
                     Some(format!(". Revealed: {}", draw::tag_label(rule, region)))
@@ -150,14 +175,23 @@ impl Table {
 
     /// Makes a move, if the engine allows it. A domino that changes between
     /// tray and board gets a new button, so focus is put back on it.
-    fn act(self, index: usize, step: impl FnOnce(&mut Game) -> Result<(), MoveError>) {
-        let mut next = self.history.get_untracked();
-        if next.act(step) != Ok(true) {
+    fn act(self, index: usize, step: Move) {
+        let mut next = self.play.get_untracked();
+        let Some(made) = next.make(index, step) else {
             return;
-        }
+        };
         let revealed = self.uncovered(next.game());
-        self.said.set(label(next.game(), index) + &revealed);
-        self.history.set(next);
+        let mut said = label(&next, index) + &revealed;
+        match (made, &next) {
+            (Made::SpentLift, Play::Run(run)) => {
+                said = format!("{said}. A lift spent, {} left", run.lifts());
+            }
+            (Made::RunOver, _) => said = "No lifts left. The run is over".to_string(),
+            _ => {}
+        }
+        self.said.set(said);
+        self.armed.set(None);
+        self.play.set(next);
         self.started.set(true);
         self.sync();
         self.save();
@@ -173,24 +207,28 @@ impl Table {
 
     /// Says so if the board is solved.
     fn report(self) {
-        if self.history.with_untracked(|h| h.game().is_solved()) {
+        if self.play.with_untracked(|p| p.game().is_solved()) {
             self.on_solved.run(());
         }
     }
 
     fn undo(self) {
         // Not from under a pointer that is holding a domino.
-        let mut next = self.history.get_untracked();
+        let Play::Free(mut next) = self.play.get_untracked() else {
+            return;
+        };
         if self.drag.get_untracked().is_none() && next.undo() {
             self.said.set("Move undone".to_string());
-            self.history.set(next);
+            self.play.set(Play::Free(next));
             self.sync();
             self.save();
         }
     }
 
     fn reset(self) {
-        let mut next = self.history.get_untracked();
+        let Play::Free(mut next) = self.play.get_untracked() else {
+            return;
+        };
         if self.drag.get_untracked().is_some() || !next.can_reset() {
             return;
         }
@@ -200,19 +238,25 @@ impl Table {
             self.clock.set(Clock::default());
         }
         self.said.set("Every domino is in the tray".to_string());
-        self.history.set(next);
+        self.play.set(Play::Free(next));
         self.sync();
         self.save();
     }
 
+    /// Whether the history of a board of its own allows something.
+    fn can(self, what: fn(&History) -> bool) -> bool {
+        self.play
+            .with(|play| matches!(play, Play::Free(history) if what(history)))
+    }
+
     fn solved(self) -> bool {
-        self.history.with(|h| h.game().is_solved())
+        self.play.with(|p| p.game().is_solved())
     }
 
     /// The board's state in words, when there is something to say.
     fn message(self) -> String {
-        self.history.with(|history| {
-            let game = history.game();
+        self.play.with(|play| {
+            let game = play.game();
             let statuses = game.statuses();
             if game.is_solved() {
                 let time = clock::text(self.elapsed.get());
@@ -288,16 +332,16 @@ impl Table {
         let x = (now.0 - rect.left) / held.cell + held.hold.0;
         let y = (now.1 - rect.top) / held.cell + held.hold.1;
         held.target = self
-            .history
-            .with_untracked(|h| aim(h.game(), held.index, x, y));
+            .play
+            .with_untracked(|p| aim(p.game(), held.index, x, y));
         held.over = (-0.5..=f64::from(self.cols) + 0.5).contains(&x)
             && (-0.5..=f64::from(self.rows) + 0.5).contains(&y);
         held
     }
 
     fn press(self, index: usize, event: PointerEvent) {
-        let solved = self.history.with_untracked(|h| h.game().is_solved());
-        if event.button() != 0 || self.drag.get_untracked().is_some() || solved {
+        let over = self.play.with_untracked(Play::over);
+        if event.button() != 0 || self.drag.get_untracked().is_some() || over {
             return;
         }
         let Some(button) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
@@ -313,8 +357,8 @@ impl Table {
         // A domino in the tray is drawn smaller than one on the board.
         let own = rect.width.max(rect.height) / 2.0;
         let placed = self
-            .history
-            .with_untracked(|h| h.game().placement(index).is_some());
+            .play
+            .with_untracked(|p| p.game().placement(index).is_some());
         let scale = if placed { cell } else { own };
         let now = (f64::from(event.client_x()), f64::from(event.client_y()));
         // Without capture, a fast pointer can leave the domino behind.
@@ -358,11 +402,11 @@ impl Table {
         self.drag.set(None);
         let index = held.index;
         if !held.moved {
-            self.act(index, |game| game.rotate(index));
+            self.act(index, Move::Turn);
         } else if let Some(at) = held.target {
-            self.act(index, |game| game.place(index, at));
+            self.act(index, Move::Place(at));
         } else if !held.over {
-            self.act(index, |game| game.remove(index));
+            self.act(index, Move::Lift);
         }
     }
 
@@ -376,7 +420,7 @@ impl Table {
     /// and are handled when the pointer lifts.
     fn click(self, index: usize, event: MouseEvent) {
         if event.detail() == 0 && self.drag.get_untracked().is_none() {
-            self.act(index, |game| game.rotate(index));
+            self.act(index, Move::Turn);
         }
     }
 
@@ -397,21 +441,21 @@ impl Table {
         match way {
             Some(way) => {
                 let target = self
-                    .history
-                    .with_untracked(|h| arrow_target(h.game(), index, way));
+                    .play
+                    .with_untracked(|p| arrow_target(p.game(), index, way));
                 if let Some(at) = target {
-                    self.act(index, |game| game.place(index, at));
+                    self.act(index, Move::Place(at));
                 }
             }
-            None => self.act(index, |game| game.remove(index)),
+            None => self.act(index, Move::Lift),
         }
     }
 
     /// The cells the held domino would cover if let go now.
     fn landing(self) -> Option<[Cell; 2]> {
         let held = self.drag.get().filter(|held| held.moved)?;
-        self.history
-            .with(|h| covered(h.game(), held.index, held.target?))
+        self.play
+            .with(|p| covered(p.game(), held.index, held.target?))
     }
 }
 
@@ -434,7 +478,8 @@ fn quarter_turns(facing: Direction) -> u16 {
 }
 
 /// A domino and where it is, in words.
-fn label(game: &Game, index: usize) -> String {
+fn label(play: &Play, index: usize) -> String {
+    let game = play.game();
     let (Some(domino), Some(facing)) = (game.dominoes().get(index), game.facing(index)) else {
         return String::new();
     };
@@ -450,8 +495,13 @@ fn label(game: &Game, index: usize) -> String {
         Direction::Up => "above",
         other => facing_name(other),
     };
+    let locked = if play.is_locked(index) {
+        ", locked"
+    } else {
+        ""
+    };
     format!(
-        "Domino {} and {}, {place}, second half {second}",
+        "Domino {} and {}, {place}, second half {second}{locked}",
         domino.first(),
         domino.second()
     )
@@ -460,16 +510,26 @@ fn label(game: &Game, index: usize) -> String {
 /// The board on its sheet of paper, with the tray beside or below it.
 #[component]
 pub fn PlayTable(
-    saved: SavedGame,
-    /// The storage key the game is kept under.
+    /// The board as it was dealt.
+    puzzle: Puzzle,
+    play: Play,
+    /// Whether a move has been made on this board.
+    started: bool,
+    elapsed_ms: u64,
+    /// The storage key a board of its own is kept under.
+    #[prop(optional)]
     kept_as: String,
     /// Called when the board is solved, and when a solved board is shown.
-    on_solved: Callback<()>,
+    #[prop(optional)]
+    on_solved: Option<Callback<()>>,
     /// Told while the board is solved.
     #[prop(optional)]
     story: Option<Story>,
+    /// Given when the board is one of a run's.
+    #[prop(optional)]
+    run: Option<RunActions>,
 ) -> impl IntoView {
-    let game = saved.history.game();
+    let game = play.game();
     let board = game.board().clone();
     let count = game.dominoes().len();
     let cells = || board.regions().iter().flat_map(|region| &region.cells);
@@ -484,13 +544,14 @@ pub fn PlayTable(
     let tones = draw::tones(&board);
     let table = Table {
         slot: StoredValue::new(kept_as),
-        on_solved,
-        puzzle: StoredValue::new(saved.puzzle),
-        history: RwSignal::new(saved.history),
-        started: RwSignal::new(saved.started),
-        clock: RwSignal::new(Clock::resumed(saved.elapsed_ms as f64)),
-        elapsed: RwSignal::new(saved.elapsed_ms as f64),
-        saved_second: StoredValue::new(saved.elapsed_ms / 1000),
+        on_solved: on_solved.unwrap_or_else(|| Callback::new(|()| {})),
+        puzzle: StoredValue::new(puzzle),
+        play: RwSignal::new(play),
+        armed: RwSignal::new(None),
+        started: RwSignal::new(started),
+        clock: RwSignal::new(Clock::resumed(elapsed_ms as f64)),
+        elapsed: RwSignal::new(elapsed_ms as f64),
+        saved_second: StoredValue::new(elapsed_ms / 1000),
         drag: RwSignal::new(None),
         said: RwSignal::new(String::new()),
         root: NodeRef::new(),
@@ -508,13 +569,13 @@ pub fn PlayTable(
         table.sync();
         table.save();
     });
-    let statuses = Memo::new(move |_| table.history.with(|h| h.game().statuses()));
+    let statuses = Memo::new(move |_| table.play.with(|p| p.game().statuses()));
 
     // Whether each region's rule shows, and whether it was fogged when the
     // board was shown, so that lifting the fog can be seen.
     let revealed: Vec<(Memo<bool>, bool)> = (0..board.regions().len())
         .map(|number| {
-            let now = Memo::new(move |_| table.history.with(|h| h.game().is_revealed(number)));
+            let now = Memo::new(move |_| table.play.with(|p| p.game().is_revealed(number)));
             (now, !now.get_untracked())
         })
         .collect();
@@ -574,19 +635,19 @@ pub fn PlayTable(
         .enumerate()
         .map(|(number, ((region, &tone), &(revealed, _)))| {
             let region = StoredValue::new(region.clone());
+            // A run's relax power changes a rule in place.
+            let rule = Memo::new(move |_| table.play.with(|p| p.game().visible_rule(number)));
             move || {
                 if !revealed.get() {
                     let words = region.with_value(draw::fog_label);
                     return view! { <span class="said" role="img" aria-label=words></span> }
                         .into_any();
                 }
-                let (rule, last, words) = region.with_value(|region| {
-                    let words = region.rule.map(|rule| draw::tag_label(rule, region));
-                    (region.rule, region.cells.iter().max().copied(), words)
-                });
-                let (Some(rule), Some(last), Some(words)) = (rule, last, words) else {
+                let last = region.with_value(|region| region.cells.iter().max().copied());
+                let (Some(rule), Some(last)) = (rule.get(), last) else {
                     return ().into_any();
                 };
+                let words = region.with_value(|region| draw::tag_label(rule, region));
                 let at = format!(
                     "--x:{};--y:{}",
                     u16::from(last.col) + 1,
@@ -611,12 +672,48 @@ pub fn PlayTable(
         })
         .collect_view();
 
+    // While a power waits for a region, a button over each one it can act on.
+    let targets = board
+        .regions()
+        .iter()
+        .enumerate()
+        .map(|(number, region)| {
+            let region = StoredValue::new(region.clone());
+            move || {
+                let power = table.armed.get()?;
+                if !table.can_target(power, number) {
+                    return None;
+                }
+                let last = region.with_value(|region| region.cells.iter().max().copied())?;
+                let at = format!(
+                    "--x:{};--y:{}",
+                    u16::from(last.col) + 1,
+                    u16::from(last.row) + 1
+                );
+                let rule = table.play.with(|p| p.game().visible_rule(number));
+                let (words, mark) = region.with_value(|region| match rule {
+                    Some(rule) => (format!("Relax: {}", draw::tag_label(rule, region)), ""),
+                    None => (format!("Reveal: {}", draw::fog_label(region)), "?"),
+                });
+                Some(view! {
+                    <button
+                        type="button"
+                        class="target"
+                        style=at
+                        aria-label=words
+                        on:click=move |_| table.target(power, number)
+                    >
+                        {mark}
+                    </button>
+                })
+            }
+        })
+        .collect_view();
+
     // Each domino has a button on the board or in its own place in the tray.
     // The memo keeps that button while the domino moves about on one of them.
     let placed: Vec<Memo<bool>> = (0..count)
-        .map(|index| {
-            Memo::new(move |_| table.history.with(|h| h.game().placement(index).is_some()))
-        })
+        .map(|index| Memo::new(move |_| table.play.with(|p| p.game().placement(index).is_some())))
         .collect();
     let on_board = placed
         .iter()
@@ -636,24 +733,32 @@ pub fn PlayTable(
             <p class="readout timer" role="timer" aria-label="Elapsed time">
                 {move || clock::text(table.elapsed.get())}
             </p>
-            // Marked rather than disabled, so a button keeps focus when it
-            // has nothing left to do.
-            <button
-                type="button"
-                class="undo"
-                aria-disabled=move || (!table.history.with(History::can_undo)).to_string()
-                on:click=move |_| table.undo()
-            >
-                "Undo"
-            </button>
-            <button
-                type="button"
-                class="reset"
-                aria-disabled=move || (!table.history.with(History::can_reset)).to_string()
-                on:click=move |_| table.reset()
-            >
-                "Reset"
-            </button>
+            {match run {
+                Some(_) => view! { <RunBar table/> }.into_any(),
+                None => {
+                    // Marked rather than disabled, so a button keeps focus
+                    // when it has nothing left to do.
+                    view! {
+                        <button
+                            type="button"
+                            class="undo"
+                            aria-disabled=move || (!table.can(History::can_undo)).to_string()
+                            on:click=move |_| table.undo()
+                        >
+                            "Undo"
+                        </button>
+                        <button
+                            type="button"
+                            class="reset"
+                            aria-disabled=move || (!table.can(History::can_reset)).to_string()
+                            on:click=move |_| table.reset()
+                        >
+                            "Reset"
+                        </button>
+                    }
+                        .into_any()
+                }
+            }}
         </div>
         <p class="message" class:solved=move || table.solved() role="status">
             {move || table.message()}
@@ -666,6 +771,14 @@ pub fn PlayTable(
                     .map(|story| view! { <Afterword story/> })
             }}
         </div>
+        {run
+            .map(|actions| {
+                view! {
+                    <Choice table on_next=actions.on_next/>
+                    <Outcome table on_new=actions.on_new/>
+                    <Powers table/>
+                }
+            })}
         <div class="table" class:solved=move || table.solved() node_ref=table.root>
             <section class="sheet" aria-label="Board">
                 <div
@@ -680,6 +793,7 @@ pub fn PlayTable(
                     </svg>
                     {on_board}
                     {tags}
+                    {targets}
                 </div>
             </section>
             <section class="tray" aria-label="Tray">
@@ -694,9 +808,9 @@ pub fn PlayTable(
                 .filter(|held| held.moved)
                 .map(|held| {
                     let (domino, facing) = table
-                        .history
-                        .with(|h| {
-                            (h.game().dominoes()[held.index], h.game().facing(held.index))
+                        .play
+                        .with(|p| {
+                            (p.game().dominoes()[held.index], p.game().facing(held.index))
                         });
                     let at = format!(
                         "--cell:{}px;left:{}px;top:{}px",
@@ -715,6 +829,11 @@ pub fn PlayTable(
             "Drag a domino onto the board. Click it to turn it clockwise. "
             "Keyboard: Tab to a domino, Enter to turn it, arrow keys to place or move it, "
             "Delete to send it back."
+            {run
+                .is_some()
+                .then_some(
+                    " A diamond marks a locked domino: lifting, moving, or turning it costs a lift.",
+                )}
         </p>
         <p class="said" role="status">{move || table.said.get()}</p>
     }
@@ -723,17 +842,19 @@ pub fn PlayTable(
 /// A domino's button, on the board or in the tray.
 #[component]
 fn Piece(table: Table, index: usize) -> impl IntoView {
-    let domino = table.history.with_untracked(|h| h.game().dominoes()[index]);
+    // A run's swap power changes what is on a domino.
+    let domino = Memo::new(move |_| table.play.with(|p| p.game().dominoes()[index]));
+    let locked = move || table.play.with(|p| p.is_locked(index));
     let facing = move || {
         table
-            .history
-            .with(|h| h.game().facing(index))
+            .play
+            .with(|p| p.game().facing(index))
             .unwrap_or(Direction::Right)
     };
     // The top left of the two cells, wherever the first half is.
     let corner = move || {
-        table.history.with(|h| {
-            let [(a, _), (b, _)] = h.game().placement(index)?.halves();
+        table.play.with(|p| {
+            let [(a, _), (b, _)] = p.game().placement(index)?.halves();
             Some((a, a.min(b)))
         })
     };
@@ -750,13 +871,14 @@ fn Piece(table: Table, index: usize) -> impl IntoView {
             class="bone"
             class:upright=move || quarter_turns(facing()) % 2 == 1
             class:held=held
+            class:locked=locked
             data-domino=index
             data-facing=move || facing_name(facing())
             data-row=move || corner().map(|(first, _)| first.row)
             data-col=move || corner().map(|(first, _)| first.col)
             style:--col=move || corner().map(|(_, at)| at.col.to_string())
             style:--row=move || corner().map(|(_, at)| at.row.to_string())
-            aria-label=move || table.history.with(|h| label(h.game(), index))
+            aria-label=move || table.play.with(|p| label(p, index))
             on:pointerdown=move |event| table.press(index, event)
             on:pointermove=move |event| table.pointer_move(event)
             on:pointerup=move |event| table.release(event)
@@ -764,7 +886,7 @@ fn Piece(table: Table, index: usize) -> impl IntoView {
             on:click=move |event| table.click(index, event)
             on:keydown=move |event| table.key(index, event)
         >
-            <Bone domino facing/>
+            {move || view! { <Bone domino=domino.get() facing/> }}
         </button>
     }
 }
@@ -828,6 +950,8 @@ fn Bone(domino: Domino, facing: impl Fn() -> Direction + Send + 'static) -> impl
             // Cracks in the bone set, clear of where pips go.
             <path class="wear" d="M8 22l9-4 4-10M192 72l-8 6-1 14M91 6l5 7-2 7"/>
             {pips}
+            // Marks a locked domino, between the halves and clear of the pips.
+            <path class="lock" d="M100 32l18 18-18 18-18-18z"/>
         </svg>
     }
 }

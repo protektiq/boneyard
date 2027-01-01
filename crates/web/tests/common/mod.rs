@@ -101,7 +101,31 @@ pub fn open_with(width: u32, entries: &[(&str, String)]) -> (Element, JsValue, i
     mount(width, Difficulty::Easy, 1)
 }
 
+/// [`open_with`] at 360 px, where a new run is only `length` boards long.
+pub fn open_run(length: u32, entries: &[(&str, String)]) -> (Element, JsValue, impl Sized + use<>) {
+    call(&storage(), "clear", &[]);
+    for (key, value) in entries {
+        call(
+            &storage(),
+            "setItem",
+            &[(*key).into(), value.as_str().into()],
+        );
+    }
+    let (frame, inner, body) = blank(360);
+    let mounted = leptos::mount::mount_to(body, move || {
+        view! { <App seed=1 difficulty=Difficulty::Easy run_length=length/> }
+    });
+    (frame, inner, mounted)
+}
+
 fn mount(width: u32, difficulty: Difficulty, seed: u64) -> (Element, JsValue, impl Sized + use<>) {
+    let (frame, inner, body) = blank(width);
+    let mounted = leptos::mount::mount_to(body, move || view! { <App seed difficulty/> });
+    (frame, inner, mounted)
+}
+
+/// A new frame of that width with the stylesheet and an empty body.
+fn blank(width: u32) -> (Element, JsValue, HtmlElement) {
     let frame: Element = document().create_element("iframe").expect("iframe");
     let style = format!("width:{width}px;height:2000px;border:0");
     frame.set_attribute("style", &style).expect("style");
@@ -118,6 +142,5 @@ fn mount(width: u32, difficulty: Difficulty, seed: u64) -> (Element, JsValue, im
     call(&inner, "write", &[page.into()]);
     call(&inner, "close", &[]);
     let body: HtmlElement = get(&inner, "body").unchecked_into();
-    let mounted = leptos::mount::mount_to(body, move || view! { <App seed difficulty/> });
-    (frame, inner, mounted)
+    (frame, inner, body)
 }

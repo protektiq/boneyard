@@ -254,3 +254,36 @@ async fn the_worker_deals_world_boards_that_stay_fogged_across_reloads() {
     assert!(all(&document, "[role=alert]").is_empty());
     frame.remove();
 }
+
+#[wasm_bindgen_test]
+async fn the_worker_deals_a_run_that_survives_a_reload() {
+    call(&storage(), "clear", &[]);
+    let frame = visit();
+    let document = document_where(&frame, dealt).await;
+    click(&document, "button.run-mode");
+    sleep(50).await;
+    click(&document, "button.new-run");
+    let document = document_where(&frame, |found| {
+        !all(found, ".lifts").is_empty() && dealt(found)
+    })
+    .await;
+    assert_eq!(all(&document, ".bone").len(), 5);
+    key(&document, "button.bone[data-domino='0']", "ArrowRight");
+    sleep(50).await;
+    let before = (text(&document, ".seed"), text(&document, ".seed-code code"));
+    let label = |document: &JsValue| {
+        let bone = &all(document, ".board .bone")[0];
+        call(bone, "getAttribute", &["aria-label".into()]).as_string()
+    };
+    let placed = label(&document);
+    assert!(placed.is_some());
+
+    let document = reload(&frame, document).await;
+    assert_eq!(
+        (text(&document, ".seed"), text(&document, ".seed-code code")),
+        before
+    );
+    assert_eq!(label(&document), placed);
+    assert!(all(&document, "[role=alert]").is_empty());
+    frame.remove();
+}

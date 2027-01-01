@@ -192,7 +192,7 @@ button[aria-pressed="true"] {
   margin: 0 auto;
 }
 
-.board svg {
+.board > svg {
   display: block;
   width: 100%;
   height: 100%;
@@ -360,8 +360,8 @@ button[aria-disabled="true"] {
 /* Narrow screens have small cells, so shorter tags keep clear of the pips. */
 @media (max-width: 599px) {
   .tag {
-    height: 18px;
-    line-height: 14px;
+    height: 17px;
+    line-height: 13px;
     font-size: 13px;
   }
 }
@@ -731,4 +731,143 @@ button[aria-disabled="true"] {
   background: var(--paper);
   color: var(--soft);
   box-shadow: none;
+}
+
+/* A run: its panels are pasted sheets, like the story. */
+.panel {
+  max-width: 34em;
+  margin: 4px auto 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--ink);
+  background: var(--sheet);
+  box-shadow:
+    5px 5px 0 var(--pencil),
+    6px 6px 0 var(--ink);
+  font: 16px/1.5 var(--serif);
+}
+
+.panel h2 {
+  margin: 0 0 8px;
+  font: 700 28px/1.1 var(--serif);
+}
+
+.panel p {
+  margin: 0 0 12px;
+}
+
+.run-start form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ink);
+}
+
+.run-start label {
+  flex-basis: 100%;
+}
+
+input,
+select {
+  min-height: 44px;
+  padding: 0 8px;
+  border: 2px solid var(--ink);
+  background: var(--bone);
+  color: var(--ink);
+  font: 16px var(--mono);
+}
+
+.run-start input {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+
+.choice .offer {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 12px;
+  text-align: left;
+}
+
+.offer span {
+  display: block;
+  color: var(--soft);
+  font: italic 400 15px var(--serif);
+}
+
+.result.won {
+  background: var(--acid);
+}
+
+.controls .lifts {
+  font-size: 16px;
+}
+
+.seed-code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.controls .seed-code {
+  flex-basis: 100%;
+}
+
+.seed-code code {
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.copied {
+  font: 13px var(--mono);
+}
+
+.powers,
+.swap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0 8px 10px;
+}
+
+.powers:empty {
+  margin: 0;
+}
+
+.swap label {
+  font: 600 16px var(--serif);
+}
+
+/* Where a held power can act: a pencilled frame round the rule's tag. */
+.target {
+  position: absolute;
+  z-index: 3;
+  left: calc(var(--cell) * var(--x));
+  top: calc(var(--cell) * var(--y));
+  width: 44px;
+  min-height: 36px;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border: 3px dashed var(--ink);
+  background: transparent;
+  font: 700 20px var(--mono);
+}
+
+/* A locked domino carries a diamond between its halves. */
+.domino .lock {
+  display: none;
+  fill: var(--magenta);
+  stroke: var(--ink);
+  stroke-width: 4;
+}
+
+.locked .domino .lock {
+  display: inline;
 }

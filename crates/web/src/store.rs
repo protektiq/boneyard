@@ -1,14 +1,17 @@
 //! What is kept in browser storage: games, progress, and where the player is.
 //! Storage can be missing or refused, and then nothing is kept.
 
-use engine::{Progress, SavedGame};
+use engine::{Progress, SavedGame, SavedRun};
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::js_sys::{Function, Reflect, global};
 
 /// The board of a size chosen at random.
 pub const GAME: &str = "boneyard.game";
 
-/// `map`, a world board's id, or empty for a random board.
+/// The run, whether being played or ended.
+const RUN: &str = "boneyard.run";
+
+/// `map`, `run`, a world board's id, or empty for a random board.
 const PLACE: &str = "boneyard.place";
 
 const PROGRESS: &str = "boneyard.progress.catacombs";
@@ -51,6 +54,15 @@ pub fn load(key: &str) -> Option<SavedGame> {
 
 pub fn save(key: &str, game: &SavedGame) {
     write(key, &game.to_json());
+}
+
+/// The run left from last time, if there is a readable one.
+pub fn run() -> Option<SavedRun> {
+    SavedRun::from_json(&read(RUN)?).ok()
+}
+
+pub fn save_run(run: &SavedRun) {
+    write(RUN, &run.to_json());
 }
 
 pub fn place() -> String {

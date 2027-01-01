@@ -8,19 +8,22 @@
 //! offers a choice of [`powers`].
 
 mod powers;
+mod save;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use rand_chacha::ChaCha8Rng;
 use rand_chacha::rand_core::{Rng, SeedableRng};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Cell, Difficulty, Domino, Fog, GENERATOR_VERSION, Game, GenerateError, MoveError, Outline,
-    Puzzle, generate, generate_in,
+    Puzzle, SavedGame, generate, generate_in,
 };
 
 pub use powers::{GAINED_LIFTS, Half, OFFERED, POWERS, Power, PowerError, power_offer};
+pub use save::{RUN_SAVE_VERSION, SavedRun};
 
 /// The lifts a run starts with.
 pub const STARTING_LIFTS: u32 = 10;
@@ -110,6 +113,11 @@ impl BuiltBoard {
             None => Game::new(board, dominoes),
         }
     }
+
+    /// The board as the app passes it around: untouched, in its fog.
+    pub fn saved(&self) -> SavedGame {
+        SavedGame::untouched(self.puzzle.clone(), self.game())
+    }
 }
 
 impl RunBoard {
@@ -164,6 +172,8 @@ pub struct Run {
     lifts: u32,
     /// Which board of the run this is, from 1.
     number: u32,
+    /// How many boards it takes to win.
+    length: u32,
     end: Option<RunEnd>,
 }
 
@@ -171,6 +181,12 @@ impl Run {
     /// Starts a run on its first board. The seed decides which powers are
     /// offered, as it decides the boards in [`run_boards`].
     pub fn new(seed: u64, game: Game) -> Run {
+        Run::short(seed, game, RUN_BOARDS)
+    }
+
+    /// A run that is won after the first `length` boards, for trying the run
+    /// screens without playing all of them.
+    pub fn short(seed: u64, game: Game, length: u32) -> Run {
         Run {
             seed,
             game,
@@ -180,6 +196,7 @@ impl Run {
             held: BTreeMap::new(),
             chosen: false,
             number: 1,
+            length: length.clamp(1, RUN_BOARDS),
             lifts: STARTING_LIFTS,
             end: None,
         }
@@ -189,7 +206,16 @@ impl Run {
         &self.game
     }
 
-    /// Which board this is, from 1 to [`RUN_BOARDS`].
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// How many boards it takes to win.
+    pub fn length(&self) -> u32 {
+        self.length
+    }
+
+    /// Which board this is, from 1 to [`Run::length`].
     pub fn board_number(&self) -> u32 {
         self.number
     }
@@ -295,7 +321,7 @@ impl Run {
     }
 
     fn check_won(&mut self) {
-        if self.number == RUN_BOARDS && self.game.is_solved() {
+        if self.number == self.length && self.game.is_solved() {
             self.end = Some(RunEnd::Won);
         }
     }
@@ -316,7 +342,8 @@ pub enum Outcome {
 }
 
 /// How a run ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RunEnd {
     GaveUp,
     OutOfLifts,

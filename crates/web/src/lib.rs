@@ -6,6 +6,7 @@ mod deal;
 mod draw;
 mod map;
 mod play;
+mod run_start;
 mod store;
 mod story;
 mod table;

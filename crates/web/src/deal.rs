@@ -1,7 +1,7 @@
 //! Getting boards: a Web Worker generates them, so the page never waits, and
 //! one of each difficulty is kept ready.
 
-use engine::{Difficulty, GENERATOR_VERSION, SavedGame, World, generate};
+use engine::{Difficulty, GENERATOR_VERSION, SavedGame, World, generate, run_boards};
 use leptos::wasm_bindgen::closure::Closure;
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::js_sys::{Array, Function, Reflect, global};
@@ -22,6 +22,21 @@ pub fn name(level: Difficulty) -> &'static str {
 
 /// What starts a request for a world's board, and the answer to it.
 const WORLD: &str = "world ";
+
+/// What starts a request for a run's board, and the answer to it.
+const RUN: &str = "run ";
+
+/// Asks for a run's board, by its number from 1.
+pub fn run_request(version: u32, seed: u64, number: u32) -> String {
+    format!("{RUN}{version} {seed} {number}")
+}
+
+/// A run's board as dealt. The boss can take seconds.
+pub fn run_board(version: u32, seed: u64, number: u32) -> Option<SavedGame> {
+    let boards = run_boards(seed, version).ok()?;
+    let entry = boards.get(usize::try_from(number.checked_sub(1)?).ok()?)?;
+    Some(entry.build().ok()?.saved())
+}
 
 /// Asks for a board.
 fn request(level: Difficulty, seed: u64) -> String {
@@ -51,6 +66,14 @@ pub fn new_game(level: Difficulty, seed: u64) -> Option<SavedGame> {
 fn answer(request: &str) -> Option<String> {
     if let Some(id) = request.strip_prefix(WORLD) {
         return Some(format!("{request}\n{}", world_game(id)?.to_json()));
+    }
+    if let Some(wanted) = request.strip_prefix(RUN) {
+        let mut parts = wanted.split(' ');
+        let version = parts.next()?.parse().ok()?;
+        let seed = parts.next()?.parse().ok()?;
+        let number = parts.next()?.parse().ok()?;
+        let board = run_board(version, seed, number)?;
+        return Some(format!("{request}\n{}", board.to_json()));
     }
     let (level, seed) = request.split_once(' ')?;
     let level = LEVELS.into_iter().find(|&known| name(known) == level)?;
@@ -103,6 +126,8 @@ pub enum News {
     Board(Box<SavedGame>),
     /// A world's board, by its id.
     World(String, Box<SavedGame>),
+    /// A run's board, by the request for it.
+    Run(String, Box<SavedGame>),
     /// The worker cannot be used.
     Failed,
 }
@@ -131,17 +156,20 @@ fn heard(text: &str) -> News {
     if text == READY {
         return News::Ready;
     }
-    let (id, json) = match text
-        .strip_prefix(WORLD)
-        .and_then(|rest| rest.split_once('\n'))
-    {
-        Some((id, json)) => (Some(id), json),
+    let (head, json) = match text.split_once('\n') {
+        Some((head, json)) => (Some(head), json),
         None => (None, text),
     };
-    match (SavedGame::from_json(json), id) {
-        (Ok(board), Some(id)) => News::World(id.to_string(), Box::new(board)),
-        (Ok(board), None) => News::Board(Box::new(board)),
-        (Err(_), _) => News::Failed,
+    let Ok(board) = SavedGame::from_json(json) else {
+        return News::Failed;
+    };
+    let board = Box::new(board);
+    match head {
+        None => News::Board(board),
+        Some(head) => match head.strip_prefix(WORLD) {
+            Some(id) => News::World(id.to_string(), board),
+            None => News::Run(head.to_string(), board),
+        },
     }
 }
 
@@ -166,6 +194,10 @@ impl Worker {
     pub fn ask(&self, level: Difficulty, seed: u64) {
         // A worker that cannot be reached reports it through `onerror`.
         post(&self.0, &request(level, seed));
+    }
+
+    pub fn ask_run(&self, request: &str) {
+        post(&self.0, request);
     }
 
     pub fn ask_world(&self, id: &str) {
@@ -213,6 +245,21 @@ mod tests {
         let game = SavedGame::from_json(json).expect("a game");
         assert!(catacombs().boards[0].made(&game.puzzle));
         assert!(!game.history.game().is_revealed(0) || !game.history.game().is_revealed(1));
+    }
+
+    #[test]
+    fn a_run_request_is_answered_with_that_board() {
+        let request = run_request(GENERATOR_VERSION, 5, 2);
+        let text = answer(&request).expect("an answer");
+        let (head, json) = text.split_once('\n').expect("two parts");
+        assert_eq!(head, request);
+        assert_eq!(
+            SavedGame::from_json(json).ok(),
+            run_board(GENERATOR_VERSION, 5, 2)
+        );
+        for bad in ["run ", "run 2 5", "run 2 5 0", "run 2 5 9", "run 1 5 1"] {
+            assert_eq!(answer(bad), None, "{bad}");
+        }
     }
 
     #[test]

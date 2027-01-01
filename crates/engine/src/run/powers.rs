@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use super::{Run, RunError};
 use crate::generate::Draw;
 use crate::{Domino, MoveError, Rule};
@@ -28,7 +30,8 @@ pub const POWERS: [Power; 5] = [
 /// Streams of their own, one for each board's offer.
 const OFFER_STREAM: u64 = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Power {
     /// Adds [`GAINED_LIFTS`] lifts.
     GainLifts,
@@ -55,6 +58,16 @@ pub fn power_offer(seed: u64, number: u32) -> [Power; OFFERED] {
     Draw::on_stream(seed, OFFER_STREAM + u64::from(number)).shuffle(&mut powers);
     let [one, two, three, ..] = powers;
     [one, two, three]
+}
+
+/// The rule that relax turns this one into, if it can be loosened.
+pub(super) fn loosened(rule: Rule) -> Option<Rule> {
+    match rule {
+        Rule::Sum(target) => Some(Rule::Near(target)),
+        Rule::GreaterThan(target) => target.checked_sub(1).map(Rule::GreaterThan),
+        Rule::LessThan(target) => target.checked_add(1).map(Rule::LessThan),
+        Rule::Near(_) | Rule::AllEqual | Rule::AllDifferent => None,
+    }
 }
 
 /// Why a power that is held could not be used as asked. It is not used up.
@@ -146,12 +159,7 @@ impl Run {
             if !run.game.is_revealed(region) {
                 return Err(RunError::Power(PowerError::Hidden(region)));
             }
-            let looser = match rule {
-                Some(Rule::Sum(target)) => Some(Rule::Near(target)),
-                Some(Rule::GreaterThan(target)) => target.checked_sub(1).map(Rule::GreaterThan),
-                Some(Rule::LessThan(target)) => target.checked_add(1).map(Rule::LessThan),
-                Some(Rule::Near(_) | Rule::AllEqual | Rule::AllDifferent) | None => None,
-            };
+            let looser = rule.and_then(loosened);
             let looser = looser.ok_or(RunError::Power(PowerError::CannotRelax(region)))?;
             run.game.set_rule(region, looser);
             Ok(())
