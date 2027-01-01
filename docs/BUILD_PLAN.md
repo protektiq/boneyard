@@ -222,7 +222,7 @@ The aim is to match the existing prototype, now in Rust.
 
 ## Phase E: Roguelike run
 
-### [ ] 18. Locks and lifts
+### [x] 18. Locks and lifts
 
 **Build:** engine rules for a run. A domino locks when the next one is placed. Lifting a locked domino costs one lift. A run starts with 10. The run ends when the player gives up or needs a lift with none left.
 
@@ -396,3 +396,8 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 17 | A story shows while its board is solved, above the board, and the boss adds the ending | It can be read again by reopening a solved board, and never appears early |
 | 2026-12-31 | 17 | The engine says the reward is earned once the boss is solved; it is not saved separately | Anyone who has already beaten the boss gets it |
 | 2026-12-31 | 17 | The bone set is a "Bone set" button on every screen, shown once earned, off until chosen, and kept in the browser. It only restyles the dominoes | It can be switched anywhere, and games and saves do not change |
+| 2026-12-31 | 18 | Any change to a locked domino on the board costs one lift, whether it is lifted, moved, or turned, and a domino that stays on the board becomes the newest | A turn or a move is a lift and a new placement |
+| 2026-12-31 | 18 | Lifting the newest domino does not unlock the one before it, and turning a domino in the tray locks nothing | Otherwise a board could be peeled back for free |
+| 2026-12-31 | 18 | A refused move, or one that changes nothing, costs nothing; one that needs a lift with none left ends the run and moves nothing | Only a real lift can end a run |
+| 2026-12-31 | 18 | A run has no undo or reset | Either would take a locked domino back for free |
+| 2026-12-31 | 18 | `Run` holds one board and is not saved; chunk 19 adds the boards, and the first chunk that deals a run in the app saves it | Nothing deals a run yet |
