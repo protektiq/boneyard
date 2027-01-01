@@ -64,6 +64,9 @@ struct Drag {
 
 #[derive(Clone, Copy)]
 struct Table {
+    /// The storage key the game is kept under.
+    slot: StoredValue<String>,
+    on_solved: Callback<()>,
     puzzle: StoredValue<Puzzle>,
     history: RwSignal<History>,
     /// Whether a move has been made, which is what starts the clock.
@@ -114,12 +117,13 @@ impl Table {
     fn save(self) {
         let elapsed = self.clock.get_untracked().elapsed(Date::now()) as u64;
         self.saved_second.set_value(elapsed / 1000);
-        store::save(&SavedGame {
+        let game = SavedGame {
             puzzle: self.puzzle.get_value(),
             history: self.history.get_untracked(),
             started: self.started.get_untracked(),
             elapsed_ms: elapsed,
-        });
+        };
+        self.slot.with_value(|slot| store::save(slot, &game));
     }
 
     /// Reads the clock, and saves it each time it reaches a new second.
@@ -156,6 +160,7 @@ impl Table {
         self.started.set(true);
         self.sync();
         self.save();
+        self.report();
         leptos::task::spawn_local(async move {
             leptos::task::tick().await;
             if let Some(button) = self.button(index) {
@@ -163,6 +168,13 @@ impl Table {
                 let _ = button.focus();
             }
         });
+    }
+
+    /// Says so if the board is solved.
+    fn report(self) {
+        if self.history.with_untracked(|h| h.game().is_solved()) {
+            self.on_solved.run(());
+        }
     }
 
     fn undo(self) {
@@ -446,7 +458,13 @@ fn label(game: &Game, index: usize) -> String {
 
 /// The board on its sheet of paper, with the tray beside or below it.
 #[component]
-pub fn PlayTable(saved: SavedGame) -> impl IntoView {
+pub fn PlayTable(
+    saved: SavedGame,
+    /// The storage key the game is kept under.
+    kept_as: String,
+    /// Called when the board is solved, and when a solved board is shown.
+    on_solved: Callback<()>,
+) -> impl IntoView {
     let game = saved.history.game();
     let board = game.board().clone();
     let count = game.dominoes().len();
@@ -461,6 +479,8 @@ pub fn PlayTable(saved: SavedGame) -> impl IntoView {
         .unwrap_or(0);
     let tones = draw::tones(&board);
     let table = Table {
+        slot: StoredValue::new(kept_as),
+        on_solved,
         puzzle: StoredValue::new(saved.puzzle),
         history: RwSignal::new(saved.history),
         started: RwSignal::new(saved.started),
@@ -476,7 +496,14 @@ pub fn PlayTable(saved: SavedGame) -> impl IntoView {
     };
     // A new board is kept at once, so a reload brings back this one.
     table.save();
+    // The page may have closed between the last move and noting it.
+    table.report();
     table.watch_clock();
+    // Leaving for another board keeps the time up to now.
+    on_cleanup(move || {
+        table.sync();
+        table.save();
+    });
     let statuses = Memo::new(move |_| table.history.with(|h| h.game().statuses()));
 
     // Whether each region's rule shows, and whether it was fogged when the

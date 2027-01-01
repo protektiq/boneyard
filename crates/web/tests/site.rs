@@ -36,16 +36,12 @@ fn dealt(document: &JsValue) -> bool {
 }
 
 fn visit() -> Element {
-    visit_at("/site/index.html")
-}
-
-fn visit_at(address: &str) -> Element {
     let page = leptos::prelude::document();
     let frame = page.create_element("iframe").expect("iframe");
     frame
         .set_attribute("style", "width:360px;height:2000px;border:0")
         .expect("style");
-    frame.set_attribute("src", address).expect("src");
+    frame.set_attribute("src", "/site/index.html").expect("src");
     page.body()
         .expect("body")
         .append_child(&frame)
@@ -182,6 +178,11 @@ async fn boards_are_dealt_without_stopping_the_page() {
     frame.remove();
 }
 
+async fn reload(frame: &Element, old: JsValue) -> JsValue {
+    call(&get(&get(&old, "defaultView"), "location"), "reload", &[]);
+    document_where(frame, |found| *found != old && dealt(found)).await
+}
+
 /// The fogged cells and the tags that show, in any order.
 fn fog_shown(document: &JsValue) -> (Vec<String>, Vec<String>) {
     let mut fogged: Vec<String> = all(document, ".cell.fogged")
@@ -201,23 +202,21 @@ fn fog_shown(document: &JsValue) -> (Vec<String>, Vec<String>) {
 }
 
 #[wasm_bindgen_test]
-async fn a_fog_address_deals_fog_boards_that_stay_fogged() {
+async fn the_worker_deals_world_boards_that_stay_fogged_across_reloads() {
     call(&storage(), "clear", &[]);
-    let frame = visit_at("/site/index.html?fog");
+    let frame = visit();
     let document = document_where(&frame, dealt).await;
+    click(&document, "button.adventure");
+    sleep(50).await;
+    click(&document, "button.node[data-board='catacombs-1']");
+    let document = document_where(&frame, dealt).await;
+    assert_eq!(all(&document, ".bone").len(), 5);
     assert!(!all(&document, ".cell.fogged").is_empty());
 
-    // A board from the pool is fogged too.
-    sleep(3_000).await;
-    click(&document, ".levels button:nth-child(2)");
-    sleep(50).await;
-    assert_eq!(all(&document, ".bone").len(), 8);
+    // Set dominoes down until some fog lifts.
     let fresh = fog_shown(&document);
-    assert!(!fresh.0.is_empty());
-
-    // The board is random, so set dominoes down until some fog lifts.
     let mut before = fresh.clone();
-    for domino in 0..8 {
+    for domino in 0..5 {
         let tray = format!(".tray button.bone[data-domino='{domino}']");
         key(&document, &tray, "ArrowRight");
         sleep(50).await;
@@ -227,15 +226,31 @@ async fn a_fog_address_deals_fog_boards_that_stay_fogged() {
         }
     }
     assert!(before.0.len() < fresh.0.len());
+    let placed = all(&document, ".board .bone").len();
 
-    // The saved game keeps its fog, even without the address asking for it.
+    // A reload comes back to the same board as it was left.
+    let document = reload(&frame, document).await;
+    assert_eq!(fog_shown(&document), before);
+    assert_eq!(all(&document, ".board .bone").len(), placed);
+
+    // So does a visit to the map, and a reload there stays on the map.
+    click(&document, "button.to-map");
+    sleep(50).await;
+    click(&document, "button.node[data-board='catacombs-1']");
+    sleep(50).await;
+    assert_eq!(fog_shown(&document), before);
+    click(&document, "button.to-map");
     call(
         &get(&get(&document, "defaultView"), "location"),
-        "replace",
-        &["/site/index.html".into()],
+        "reload",
+        &[],
     );
     let old = document;
-    let document = document_where(&frame, |found| *found != old && dealt(found)).await;
-    assert_eq!(fog_shown(&document), before);
+    let document = document_where(&frame, |found| {
+        *found != old && !all(found, "button.node").is_empty()
+    })
+    .await;
+    assert!(all(&document, ".board").is_empty());
+    assert!(all(&document, "[role=alert]").is_empty());
     frame.remove();
 }

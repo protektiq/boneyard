@@ -96,6 +96,12 @@ h1 {
   padding: 12px 8px;
 }
 
+.modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+
 .levels {
   display: flex;
   flex-wrap: wrap;
@@ -560,6 +566,103 @@ button[aria-disabled="true"] {
   font: italic 15px var(--serif);
 }
 
-.dealing:empty {
+.readout:empty {
   margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.back {
+  margin: 0 8px 10px;
+}
+
+/* The map: pasted stamps joined by straight paths, under a low moon. */
+.map {
+  position: relative;
+  max-width: 420px;
+  height: calc(var(--rows) * 104px + 36px);
+  margin: 12px auto 0;
+  border: 1px solid var(--ink);
+  background: var(--sheet);
+  box-shadow:
+    5px 5px 0 var(--pencil),
+    6px 6px 0 var(--ink);
+}
+
+.map h2 {
+  position: absolute;
+  top: 8px;
+  left: 14px;
+  margin: 0;
+  font: italic 400 22px var(--serif);
+}
+
+.map ol {
+  position: absolute;
+  inset: 36px 0 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.map li {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  transform: translate(-50%, -50%);
+}
+
+.map > svg {
+  position: absolute;
+  top: 36px;
+  left: 0;
+  width: 100%;
+  height: calc(100% - 36px);
+}
+
+/* A path not yet walked is a pencil line; a walked one is inked. */
+.map line {
+  stroke: var(--soft);
+  stroke-width: 2;
+  stroke-dasharray: 6 6;
+  vector-effect: non-scaling-stroke;
+}
+
+.map line.walked {
+  stroke: var(--ink);
+  stroke-width: 3;
+  stroke-dasharray: none;
+}
+
+.node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 104px;
+  height: 64px;
+  padding: 0;
+  background: var(--acid);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+
+.node small {
+  font: 12px var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.node.solved {
+  background: var(--ink);
+  color: var(--sheet);
+  box-shadow: 3px 3px 0 var(--magenta);
+}
+
+/* Not faded: the words must stay readable. */
+.node[aria-disabled="true"] {
+  opacity: 1;
+  border-style: dashed;
+  background: var(--paper);
+  color: var(--soft);
+  box-shadow: none;
 }

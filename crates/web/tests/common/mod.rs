@@ -88,7 +88,20 @@ pub fn open_saved(width: u32, saved: &SavedGame) -> (Element, JsValue, impl Size
     mount(width, saved.puzzle.difficulty, saved.puzzle.seed)
 }
 
-fn mount(width: u32, difficulty: Difficulty, seed: u64) -> (Element, JsValue, impl Sized) {
+/// [`open`] with these entries waiting in storage.
+pub fn open_with(width: u32, entries: &[(&str, String)]) -> (Element, JsValue, impl Sized + use<>) {
+    call(&storage(), "clear", &[]);
+    for (key, value) in entries {
+        call(
+            &storage(),
+            "setItem",
+            &[(*key).into(), value.as_str().into()],
+        );
+    }
+    mount(width, Difficulty::Easy, 1)
+}
+
+fn mount(width: u32, difficulty: Difficulty, seed: u64) -> (Element, JsValue, impl Sized + use<>) {
     let frame: Element = document().create_element("iframe").expect("iframe");
     let style = format!("width:{width}px;height:2000px;border:0");
     frame.set_attribute("style", &style).expect("style");

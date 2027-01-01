@@ -1,7 +1,7 @@
 //! Getting boards: a Web Worker generates them, so the page never waits, and
 //! one of each difficulty is kept ready.
 
-use engine::{Difficulty, GENERATOR_VERSION, SavedGame, generate};
+use engine::{Difficulty, GENERATOR_VERSION, SavedGame, World, generate};
 use leptos::wasm_bindgen::closure::Closure;
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::js_sys::{Array, Function, Reflect, global};
@@ -20,35 +20,41 @@ pub fn name(level: Difficulty) -> &'static str {
     }
 }
 
-/// What ends a request for a board in fog.
-const FOG: &str = " fog";
+/// What starts a request for a world's board, and the answer to it.
+const WORLD: &str = "world ";
 
 /// Asks for a board.
-fn request(level: Difficulty, seed: u64, fog: bool) -> String {
-    let fog = if fog { FOG } else { "" };
-    format!("{} {seed}{fog}", name(level))
+fn request(level: Difficulty, seed: u64) -> String {
+    format!("{} {seed}", name(level))
+}
+
+/// The world there is.
+pub fn catacombs() -> World {
+    World::from_json(include_str!("../../../content/catacombs.json"))
+        .expect("the engine's tests read this file")
+}
+
+/// A new game on a world's board, in its fog.
+pub fn world_game(id: &str) -> Option<SavedGame> {
+    let built = catacombs().board(id)?.build().ok()?;
+    Some(SavedGame::fogged(built.puzzle))
 }
 
 /// A new game on the board that a level and seed give.
-pub fn new_game(level: Difficulty, seed: u64, fog: bool) -> Option<SavedGame> {
+pub fn new_game(level: Difficulty, seed: u64) -> Option<SavedGame> {
     // The current generator version always builds.
     let puzzle = generate(seed, level, GENERATOR_VERSION).ok()?;
-    Some(if fog {
-        SavedGame::fogged(puzzle)
-    } else {
-        SavedGame::new(puzzle)
-    })
+    Some(SavedGame::new(puzzle))
 }
 
 /// The game a request asks for, as text.
 fn answer(request: &str) -> Option<String> {
-    let (request, fog) = match request.strip_suffix(FOG) {
-        Some(request) => (request, true),
-        None => (request, false),
-    };
+    if let Some(id) = request.strip_prefix(WORLD) {
+        return Some(format!("{request}\n{}", world_game(id)?.to_json()));
+    }
     let (level, seed) = request.split_once(' ')?;
     let level = LEVELS.into_iter().find(|&known| name(known) == level)?;
-    Some(new_game(level, seed.parse().ok()?, fog)?.to_json())
+    Some(new_game(level, seed.parse().ok()?)?.to_json())
 }
 
 /// The boards in hand. One board of each difficulty is always either here or
@@ -73,6 +79,11 @@ impl Pool {
         ready
     }
 
+    /// The player has gone elsewhere, and is no longer waiting.
+    pub fn leave(&mut self) {
+        self.wanted = None;
+    }
+
     /// A board has been made. Returns it if a player is waiting for it, and
     /// otherwise keeps it.
     pub fn arrived(&mut self, board: SavedGame) -> Option<SavedGame> {
@@ -90,6 +101,8 @@ impl Pool {
 pub enum News {
     Ready,
     Board(Box<SavedGame>),
+    /// A world's board, by its id.
+    World(String, Box<SavedGame>),
     /// The worker cannot be used.
     Failed,
 }
@@ -113,6 +126,25 @@ fn text_of(event: &JsValue) -> Option<String> {
     Reflect::get(event, &"data".into()).ok()?.as_string()
 }
 
+/// What an answer from the worker says.
+fn heard(text: &str) -> News {
+    if text == READY {
+        return News::Ready;
+    }
+    let (id, json) = match text
+        .strip_prefix(WORLD)
+        .and_then(|rest| rest.split_once('\n'))
+    {
+        Some((id, json)) => (Some(id), json),
+        None => (None, text),
+    };
+    match (SavedGame::from_json(json), id) {
+        (Ok(board), Some(id)) => News::World(id.to_string(), Box::new(board)),
+        (Ok(board), None) => News::Board(Box::new(board)),
+        (Err(_), _) => News::Failed,
+    }
+}
+
 impl Worker {
     /// Starts the worker script at `url`. The page keeps it for as long as it
     /// is open, so its listeners are never dropped.
@@ -124,21 +156,20 @@ impl Worker {
         let failed = hear.clone();
         let onerror = Closure::<dyn Fn(JsValue)>::new(move |_| failed(News::Failed));
         let onmessage = Closure::<dyn Fn(JsValue)>::new(move |event| {
-            hear(match text_of(&event) {
-                Some(text) if text == READY => News::Ready,
-                Some(text) => SavedGame::from_json(&text)
-                    .map_or(News::Failed, |board| News::Board(Box::new(board))),
-                None => News::Failed,
-            });
+            hear(text_of(&event).map_or(News::Failed, |text| heard(&text)));
         });
         set(&worker, "onerror", &onerror.into_js_value());
         set(&worker, "onmessage", &onmessage.into_js_value());
         Some(Worker(worker))
     }
 
-    pub fn ask(&self, level: Difficulty, seed: u64, fog: bool) {
+    pub fn ask(&self, level: Difficulty, seed: u64) {
         // A worker that cannot be reached reports it through `onerror`.
-        post(&self.0, &request(level, seed, fog));
+        post(&self.0, &request(level, seed));
+    }
+
+    pub fn ask_world(&self, id: &str) {
+        post(&self.0, &format!("{WORLD}{id}"));
     }
 }
 
@@ -160,23 +191,36 @@ mod tests {
     use super::*;
 
     fn board(level: Difficulty, seed: u64) -> SavedGame {
-        new_game(level, seed, false).expect("a board")
+        new_game(level, seed).expect("a board")
     }
 
     #[test]
     fn a_request_is_answered_with_that_board() {
         for level in LEVELS {
-            for fog in [false, true] {
-                let text = answer(&request(level, u64::MAX, fog)).expect("an answer");
-                let game = new_game(level, u64::MAX, fog).expect("a board");
-                assert_eq!(SavedGame::from_json(&text), Ok(game));
-            }
-            let fogged = new_game(level, u64::MAX, true).expect("a board");
-            assert_ne!(fogged, board(level, u64::MAX));
+            let text = answer(&request(level, u64::MAX)).expect("an answer");
+            assert_eq!(SavedGame::from_json(&text), Ok(board(level, u64::MAX)));
         }
-        for bad in ["", "Easy", "Easy x", "Fiendish 1", "Easy fog"] {
+        for bad in ["", "Easy", "Easy x", "Fiendish 1", "world nowhere"] {
             assert_eq!(answer(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_world_request_is_answered_with_that_board() {
+        let text = answer("world catacombs-1").expect("an answer");
+        let (head, json) = text.split_once('\n').expect("two parts");
+        assert_eq!(head, "world catacombs-1");
+        let game = SavedGame::from_json(json).expect("a game");
+        assert!(catacombs().boards[0].made(&game.puzzle));
+        assert!(!game.history.game().is_revealed(0) || !game.history.game().is_revealed(1));
+    }
+
+    #[test]
+    fn a_player_who_leaves_is_not_handed_a_board() {
+        let mut pool = Pool::default();
+        assert_eq!(pool.take(Difficulty::Easy), None);
+        pool.leave();
+        assert_eq!(pool.arrived(board(Difficulty::Easy, 1)), None);
     }
 
     #[test]

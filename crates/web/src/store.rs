@@ -1,11 +1,22 @@
-//! The current game, kept in browser storage. Storage can be missing or
-//! refused, and then the game simply is not kept.
+//! What is kept in browser storage: games, progress, and where the player is.
+//! Storage can be missing or refused, and then nothing is kept.
 
-use engine::SavedGame;
+use engine::{Progress, SavedGame};
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::js_sys::{Function, Reflect, global};
 
-const KEY: &str = "boneyard.game";
+/// The board of a size chosen at random.
+pub const GAME: &str = "boneyard.game";
+
+/// `map`, a world board's id, or empty for a random board.
+const PLACE: &str = "boneyard.place";
+
+const PROGRESS: &str = "boneyard.progress.catacombs";
+
+/// The key of the game on one board of a world.
+pub fn world_board(id: &str) -> String {
+    format!("boneyard.board.{id}")
+}
 
 /// Calls a method of `localStorage`, read by name so that `web-sys` need not
 /// be a direct dependency.
@@ -20,14 +31,40 @@ fn call(method: &str, first: &str, second: Option<&str>) -> Option<JsValue> {
     .ok()
 }
 
-/// The game left from last time. Nothing saved and a damaged save are the
-/// same: there is no game to go back to.
-pub fn load() -> Option<SavedGame> {
-    let text = call("getItem", KEY, None)?.as_string()?;
-    SavedGame::from_json(&text).ok()
+fn read(key: &str) -> Option<String> {
+    call("getItem", key, None)?.as_string()
 }
 
-pub fn save(game: &SavedGame) {
+fn write(key: &str, value: &str) {
     // A full or forbidden store must not stop play.
-    let _ = call("setItem", KEY, Some(&game.to_json()));
+    let _ = call("setItem", key, Some(value));
+}
+
+/// The game left from last time. Nothing saved and a damaged save are the
+/// same: there is no game to go back to.
+pub fn load(key: &str) -> Option<SavedGame> {
+    SavedGame::from_json(&read(key)?).ok()
+}
+
+pub fn save(key: &str, game: &SavedGame) {
+    write(key, &game.to_json());
+}
+
+pub fn place() -> String {
+    read(PLACE).unwrap_or_default()
+}
+
+pub fn save_place(place: &str) {
+    write(PLACE, place);
+}
+
+/// Damaged progress is no progress.
+pub fn progress() -> Progress {
+    read(PROGRESS)
+        .and_then(|text| Progress::from_json(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_progress(progress: &Progress) {
+    write(PROGRESS, &progress.to_json());
 }

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use engine::{Difficulty, GENERATOR_VERSION, Rating, Technique, World, WorldError};
+use engine::{Difficulty, GENERATOR_VERSION, Progress, Rating, Technique, World, WorldError};
 
 const CATACOMBS: &str = include_str!("../../../content/catacombs.json");
 
@@ -132,4 +132,117 @@ fn the_rating_puts_the_hardest_step_before_the_amount_of_work() {
     assert!(rating(Technique::RegionLimit, 90, 14) < rating(Technique::OnlySpot, 10, 5));
     assert!(rating(Technique::OnlySpot, 10, 14) < rating(Technique::OnlySpot, 11, 5));
     assert!(rating(Technique::OnlySpot, 10, 5) < rating(Technique::OnlySpot, 10, 8));
+}
+
+fn solve(world: &World, progress: &mut Progress, ids: &[&str]) {
+    for id in ids {
+        assert!(world.is_open(id, progress), "{id} is locked");
+        assert!(progress.record(world, id), "{id} was not recorded");
+    }
+}
+
+fn open_boards(world: &World, progress: &Progress) -> Vec<String> {
+    world
+        .all()
+        .filter(|board| world.is_open(&board.id, progress))
+        .map(|board| board.id.replace("catacombs-", ""))
+        .collect()
+}
+
+#[test]
+fn only_the_first_board_is_open_at_the_start() {
+    let world = catacombs();
+    assert_eq!(open_boards(&world, &Progress::default()), ["1"]);
+}
+
+#[test]
+fn solving_a_board_opens_the_next_path() {
+    let world = catacombs();
+    let mut progress = Progress::default();
+    solve(&world, &mut progress, &["catacombs-1"]);
+    assert_eq!(open_boards(&world, &progress), ["1", "2"]);
+    solve(&world, &mut progress, &["catacombs-2"]);
+    assert_eq!(open_boards(&world, &progress), ["1", "2", "3", "4"]);
+}
+
+#[test]
+fn both_branches_lead_to_the_boss() {
+    let world = catacombs();
+    let branches = [
+        ["catacombs-3", "catacombs-5"],
+        ["catacombs-4", "catacombs-6"],
+    ];
+    for [first, second] in branches {
+        let mut progress = Progress::default();
+        solve(
+            &world,
+            &mut progress,
+            &["catacombs-1", "catacombs-2", first],
+        );
+        assert!(!world.is_open("catacombs-boss", &progress));
+        solve(&world, &mut progress, &[second, "catacombs-boss"]);
+    }
+}
+
+#[test]
+fn a_locked_or_unknown_board_cannot_be_recorded() {
+    let world = catacombs();
+    let mut progress = Progress::default();
+    for id in ["catacombs-2", "catacombs-boss", "nowhere"] {
+        assert!(!world.is_open(id, &progress), "{id}");
+        assert!(!progress.record(&world, id), "{id}");
+    }
+    assert_eq!(progress, Progress::default());
+    assert!(progress.record(&world, "catacombs-1"));
+    assert!(!progress.record(&world, "catacombs-1"), "already solved");
+}
+
+#[test]
+fn progress_survives_a_round_trip() {
+    let world = catacombs();
+    let mut progress = Progress::default();
+    solve(&world, &mut progress, &["catacombs-1", "catacombs-2"]);
+    let read = Progress::from_json(&progress.to_json()).unwrap();
+    assert_eq!(read, progress);
+    assert!(read.is_solved("catacombs-2"));
+    assert!(!read.is_solved("catacombs-3"));
+}
+
+#[test]
+fn damaged_progress_is_an_error() {
+    for text in [
+        "",
+        "[1]",
+        "{}",
+        r#"{"version":1}"#,
+        r#"{"version":1,"solved":[1]}"#,
+        r#"{"version":9,"solved":[]}"#,
+    ] {
+        assert!(Progress::from_json(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn a_path_must_come_from_an_earlier_board() {
+    let after = |id: &str, from: &str| entry(id).replace('}', &format!(r#","after":["{from}"]}}"#));
+    for boss in [after("b", "nowhere"), after("b", "b")] {
+        assert!(matches!(
+            World::from_json(&file(&entry("a"), &boss)),
+            Err(WorldError::Path { .. })
+        ));
+    }
+    let world = World::from_json(&file(&entry("a"), &after("b", "a"))).unwrap();
+    assert_eq!(world.boss.after, ["a"]);
+}
+
+#[test]
+fn a_board_knows_its_own_puzzle() {
+    let world = catacombs();
+    let boss = world.boss.build().unwrap().puzzle;
+    assert!(world.boss.made(&boss));
+    assert!(!world.boards[0].made(&boss));
+    let mut plain = world.boss.clone();
+    plain.outline = None;
+    let square = plain.build().unwrap().puzzle;
+    assert!(!world.boss.made(&square), "the outline differs");
 }

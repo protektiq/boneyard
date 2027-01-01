@@ -3,14 +3,15 @@
   "name": "Catacombs",
   "boards": [
     { "id": "catacombs-1", "difficulty": "easy", "seed": 21, "generator_version": 2 },
-    { "id": "catacombs-2", "difficulty": "easy", "seed": 130, "generator_version": 2 },
-    { "id": "catacombs-3", "difficulty": "medium", "seed": 65, "generator_version": 2 },
-    { "id": "catacombs-4", "difficulty": "medium", "seed": 190, "generator_version": 2 },
-    { "id": "catacombs-5", "difficulty": "medium", "seed": 79, "generator_version": 2 },
-    { "id": "catacombs-6", "difficulty": "hard", "seed": 91, "generator_version": 2 }
+    { "id": "catacombs-2", "difficulty": "easy", "seed": 130, "generator_version": 2, "after": ["catacombs-1"] },
+    { "id": "catacombs-3", "difficulty": "medium", "seed": 65, "generator_version": 2, "after": ["catacombs-2"] },
+    { "id": "catacombs-4", "difficulty": "medium", "seed": 190, "generator_version": 2, "after": ["catacombs-2"] },
+    { "id": "catacombs-5", "difficulty": "medium", "seed": 79, "generator_version": 2, "after": ["catacombs-3"] },
+    { "id": "catacombs-6", "difficulty": "hard", "seed": 91, "generator_version": 2, "after": ["catacombs-4"] }
   ],
   "boss": {
     "id": "catacombs-boss",
+    "after": ["catacombs-5", "catacombs-6"],
     "difficulty": "hard",
     "seed": 1,
     "generator_version": 2,

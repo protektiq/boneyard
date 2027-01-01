@@ -11,6 +11,9 @@ One JSON file per world. `boards` are in the order they are played, and `boss` c
 | `seed` | Which board of that difficulty |
 | `generator_version` | The generator that made the choice. Keep it with the seed. |
 | `outline` | Optional, for a shaped board: one string per row, `#` for a cell and `.` for a gap |
+| `after` | Optional. The boards that lead here, each listed earlier in the file. Solving any one of them opens this board; without `after` it is open from the start |
+
+The map draws one row for each step from the start, so boards that follow the same board sit side by side.
 
 ## Picking boards
 

@@ -204,7 +204,7 @@ The aim is to match the existing prototype, now in Rust.
 
 **Done when:** all seven boards pass the fog check in CI, and difficulty rises from the first to the boss.
 
-### [ ] 16. Map and progress
+### [x] 16. Map and progress
 
 **Build:** a Catacombs map with the six boards, one branch, and the boss. Solving a board opens the next path. Progress is saved.
 
@@ -388,3 +388,7 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2026-12-31 | 15 | A world file is JSON that names each board by seed, difficulty, generator version, and any outline; the engine builds it and chooses its fog | Seeds give the same board everywhere, and the file stays small enough to edit by hand |
 | 2026-12-31 | 15 | A fog board's difficulty is its hardest step, then the weighted count of its steps, then its dominoes | "Difficulty rises" needs one measure that the picker and CI share |
 | 2026-12-31 | 15 | The Catacombs are two Easy, three Medium, and one Hard board, then a 17-domino Hard boss shaped as a skull, six cells wide | Fog is new to players, and the boss is the largest board while still fitting a phone |
+| 2026-12-31 | 16 | The branch forks after board 2: 3 then 5, or 4 then 6. Finishing either opens the boss | One branch, and difficulty still rises along both paths |
+| 2026-12-31 | 16 | Each world board lists the boards that lead to it in `after`, and the engine says which are open and records only those. Solved boards are `Progress`, format version 1 | Unlock rules stay in the engine, and later worlds need no code |
+| 2026-12-31 | 16 | Each world board keeps its own game in storage, and the page reopens on the board or map it was left on | Moving around the map loses nothing, and `SavedGame` does not change |
+| 2026-12-31 | 16 | Removed `?fog`; fog boards are now the Catacombs boards. A saved random fog game still opens | The map deals fog, as chunk 14 intended |
