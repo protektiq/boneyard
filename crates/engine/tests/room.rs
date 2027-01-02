@@ -1,8 +1,8 @@
 //! A shared game: seats, versions, and moves.
 
 use engine::{
-    Cell, Difficulty, GENERATOR_VERSION, JsonError, Move, MoveError, Ping, Pinged, Puzzle, Room,
-    RoomError, SEATS, World, generate, nickname, owner,
+    COUNTDOWN_MS, Cell, Difficulty, GENERATOR_VERSION, JsonError, Move, MoveError, Ping, Pinged,
+    Puzzle, Room, RoomError, SEATS, World, generate, nickname, owner,
 };
 
 fn puzzle() -> Puzzle {
@@ -51,7 +51,7 @@ fn room() -> Room {
 /// A room with both seats taken, at version 2.
 fn pair() -> Room {
     let mut room = room();
-    room.join("bob".into(), "Bo").unwrap();
+    room.join("bob".into(), "Bo", 0).unwrap();
     room
 }
 
@@ -66,7 +66,7 @@ fn play(room: &mut Room, moves: &[Move]) {
     for &mv in moves {
         let token = ["ann", "bob"][owner(domino_of(mv))];
         let version = room.version();
-        room.apply(token, version, mv).unwrap();
+        room.apply(token, version, mv, 0).unwrap();
     }
 }
 
@@ -76,16 +76,16 @@ fn a_new_room_seats_its_creator_at_version_one() {
     assert_eq!(room.version(), 1);
     assert_eq!(room.seat_of("ann"), Some(0));
     assert_eq!(room.seat_of("bob"), None);
-    assert!(room.game().placements().is_empty());
+    assert!(room.game(0).placements().is_empty());
 }
 
 #[test]
 fn joining_takes_the_next_seat_until_the_room_is_full() {
     let mut room = room();
-    assert_eq!(room.join("bob".into(), "Bo"), Ok(1));
+    assert_eq!(room.join("bob".into(), "Bo", 0), Ok(1));
     assert_eq!(room.version(), 2);
     assert_eq!(SEATS, 2);
-    assert_eq!(room.join("cat".into(), "Cat"), Err(RoomError::Full));
+    assert_eq!(room.join("cat".into(), "Cat", 0), Err(RoomError::Full));
     assert_eq!(room.version(), 2);
 }
 
@@ -99,11 +99,11 @@ fn a_move_goes_through_the_game_and_raises_the_version() {
 #[test]
 fn a_move_against_an_old_version_is_refused() {
     let mut room = room();
-    room.join("bob".into(), "Bo").unwrap();
+    room.join("bob".into(), "Bo", 0).unwrap();
     let before = room.clone();
     let turn = Move::Rotate { domino: 0 };
-    assert_eq!(room.apply("ann", 1, turn), Err(RoomError::Stale));
-    assert_eq!(room.apply("ann", 3, turn), Err(RoomError::Stale));
+    assert_eq!(room.apply("ann", 1, turn, 0), Err(RoomError::Stale));
+    assert_eq!(room.apply("ann", 3, turn, 0), Err(RoomError::Stale));
     assert_eq!(room, before);
 }
 
@@ -111,7 +111,7 @@ fn a_move_against_an_old_version_is_refused() {
 fn only_a_seated_player_may_move() {
     let mut room = room();
     let turn = Move::Rotate { domino: 0 };
-    assert_eq!(room.apply("eve", 1, turn), Err(RoomError::NotSeated));
+    assert_eq!(room.apply("eve", 1, turn, 0), Err(RoomError::NotSeated));
     assert_eq!(room.version(), 1);
 }
 
@@ -124,15 +124,15 @@ fn an_illegal_move_is_refused_and_changes_nothing() {
         at: Cell { row: 55, col: 55 },
     };
     assert_eq!(
-        room.apply("ann", 1, off),
+        room.apply("ann", 1, off, 0),
         Err(RoomError::Move(MoveError::OffBoard))
     );
     assert_eq!(
-        room.apply("ann", 1, Move::Rotate { domino: 99 }),
+        room.apply("ann", 1, Move::Rotate { domino: 99 }, 0),
         Err(RoomError::Move(MoveError::NoSuchDomino(99)))
     );
     assert_eq!(
-        room.apply("ann", 1, Move::Remove { domino: 0 }),
+        room.apply("ann", 1, Move::Remove { domino: 0 }, 0),
         Err(RoomError::Move(MoveError::InTray(0)))
     );
     assert_eq!(room, before);
@@ -155,7 +155,7 @@ fn a_domino_cannot_be_put_on_another() {
     let token = ["ann", "bob"][owner(other)];
     let version = room.version();
     assert_eq!(
-        room.apply(token, version, Move::Place { domino: other, at }),
+        room.apply(token, version, Move::Place { domino: other, at }, 0),
         Err(RoomError::Move(MoveError::Overlap(at)))
     );
 }
@@ -164,9 +164,9 @@ fn a_domino_cannot_be_put_on_another() {
 fn a_solved_room_takes_no_more_moves_or_pings() {
     let mut room = pair();
     play(&mut room, &solving_moves(&puzzle()));
-    assert!(room.game().is_solved());
+    assert!(room.game(0).is_solved());
     assert_eq!(
-        room.apply("ann", room.version(), Move::Remove { domino: 0 }),
+        room.apply("ann", room.version(), Move::Remove { domino: 0 }, 0),
         Err(RoomError::Move(MoveError::Solved))
     );
     assert_eq!(
@@ -186,9 +186,9 @@ fn a_move_on_a_partners_domino_is_refused() {
     let before = room.clone();
     for (token, domino) in [("ann", 1), ("bob", 0)] {
         for mv in [Move::Rotate { domino }, Move::Remove { domino }] {
-            assert_eq!(room.apply(token, 2, mv), Err(RoomError::NotYours));
+            assert_eq!(room.apply(token, 2, mv, 0), Err(RoomError::NotYours));
             // Whose it is does not depend on the version.
-            assert_eq!(room.apply(token, 1, mv), Err(RoomError::NotYours));
+            assert_eq!(room.apply(token, 1, mv, 0), Err(RoomError::NotYours));
         }
     }
     assert_eq!(room, before);
@@ -206,7 +206,7 @@ fn a_move_on_a_partners_domino_is_refused() {
     let partner = ["bob", "ann"][owner(domino)];
     let version = room.version();
     assert_eq!(
-        room.apply(partner, version, Move::Remove { domino }),
+        room.apply(partner, version, Move::Remove { domino }, 0),
         Err(RoomError::NotYours)
     );
 }
@@ -221,7 +221,7 @@ fn a_ping_is_kept_for_each_seat_and_raises_the_version() {
     assert_eq!(room.version(), 5);
     let pinged = |seat, number, ping| Pinged { seat, number, ping };
     assert_eq!(
-        room.view().pings,
+        room.view(Some(0), 0).pings,
         [pinged(1, 4, Ping::YourTurn), pinged(0, 5, Ping::Need(cell))]
     );
     assert_eq!(Room::from_json(&room.to_json()), Ok(room));
@@ -244,10 +244,10 @@ fn a_room_on_a_world_board_is_fogged_and_named() {
     let world = World::from_json(include_str!("../../../content/catacombs.json")).unwrap();
     let built = world.boards[0].build().unwrap();
     let room = Room::in_world("catacombs-1", &built, "ann".into(), "Ann").unwrap();
-    assert!((0..built.puzzle.board.regions().len()).any(|r| !room.game().is_revealed(r)));
-    let view = room.view();
+    assert!((0..built.puzzle.board.regions().len()).any(|r| !room.game(0).is_revealed(r)));
+    let view = room.view(Some(0), 0);
     assert_eq!(view.world.as_deref(), Some("catacombs-1"));
-    assert_eq!(&view.game(&built.puzzle).unwrap(), room.game());
+    assert_eq!(&view.game(&built.puzzle).unwrap(), room.game(0));
     assert_eq!(Room::from_json(&room.to_json()), Ok(room));
 }
 
@@ -264,7 +264,7 @@ fn damaged_room_text_is_an_error() {
     for bad in ["", "[]", "{}", &text[..text.len() / 2]] {
         assert!(Room::from_json(bad).is_err(), "{bad}");
     }
-    let newer = text.replacen("\"version\":3", "\"version\":9", 1);
+    let newer = text.replacen("\"version\":4", "\"version\":9", 1);
     assert_eq!(Room::from_json(&newer), Err(JsonError::Version(9)));
     let crowded = text.replace("[\"ann\"]", "[\"ann\",\"bob\",\"cat\"]");
     assert!(Room::from_json(&crowded).is_err());
@@ -274,15 +274,15 @@ fn damaged_room_text_is_an_error() {
 fn a_view_rebuilds_the_game_without_naming_the_seats() {
     let mut room = pair();
     play(&mut room, &solving_moves(&puzzle())[..3]);
-    let view = room.view();
+    let view = room.view(Some(0), 0);
     assert_eq!(view.version, room.version());
     assert_eq!(view.names, ["Ann", "Bo"]);
-    assert_eq!(view.seed, 7);
+    assert_eq!(view.seed, Some(7));
     let text = serde_json::to_string(&view).unwrap();
     assert!(!text.contains("ann") && !text.contains("bob"), "{text}");
     assert!(!text.contains("solution"), "{text}");
     let read: engine::RoomView = serde_json::from_str(&text).unwrap();
-    assert_eq!(&read.game(&puzzle()).unwrap(), room.game());
+    assert_eq!(&read.game(&puzzle()).unwrap(), room.game(0));
 }
 
 #[test]
@@ -293,6 +293,178 @@ fn a_nickname_is_short_plain_text() {
         assert_eq!(nickname(bad), Err(RoomError::Name), "{bad:?}");
     }
     let mut room = room();
-    assert_eq!(room.join("bob".into(), " "), Err(RoomError::Name));
+    assert_eq!(room.join("bob".into(), " ", 0), Err(RoomError::Name));
     assert_eq!((room.version(), room.seat_of("bob")), (1, None));
+}
+
+/// A race with both seats taken at `JOINED`, at version 2.
+fn racing() -> Room {
+    let mut room = Room::race(puzzle(), "ann".into(), "Ann").unwrap();
+    room.join("bob".into(), "Bo", JOINED).unwrap();
+    room
+}
+
+const JOINED: u64 = 1_000_000;
+const START: u64 = JOINED + COUNTDOWN_MS;
+
+/// Makes moves on one player's own board in a race.
+fn race_moves(room: &mut Room, token: &str, moves: &[Move], now: u64) {
+    for &mv in moves {
+        let version = room.version();
+        room.apply(token, version, mv, now).unwrap();
+    }
+}
+
+#[test]
+fn a_race_names_no_board_until_both_are_seated() {
+    let mut room = Room::race(puzzle(), "ann".into(), "Ann").unwrap();
+    let alone = room.view(Some(0), JOINED);
+    assert_eq!(alone.seed, None);
+    assert_eq!(alone.race.unwrap().starts_in_ms, None);
+    room.join("bob".into(), "Bo", JOINED).unwrap();
+    for seat in [0, 1] {
+        let view = room.view(Some(seat), JOINED + 2_000);
+        assert_eq!(view.seed, Some(7));
+        assert_eq!(view.race.unwrap().starts_in_ms, Some(COUNTDOWN_MS - 2_000));
+    }
+    let later = room.view(Some(0), START + 9);
+    assert_eq!(later.race.unwrap().starts_in_ms, Some(0));
+}
+
+#[test]
+fn no_move_is_taken_before_the_countdown_ends() {
+    let mut alone = Room::race(puzzle(), "ann".into(), "Ann").unwrap();
+    let turn = Move::Rotate { domino: 0 };
+    assert_eq!(
+        alone.apply("ann", 1, turn, START),
+        Err(RoomError::NotStarted)
+    );
+    let mut room = racing();
+    assert_eq!(
+        room.apply("ann", 2, turn, START - 1),
+        Err(RoomError::NotStarted)
+    );
+    assert_eq!(room.version(), 2);
+    room.apply("ann", 2, turn, START).unwrap();
+}
+
+#[test]
+fn each_racer_has_a_board_and_moves_any_domino_on_it() {
+    let mut room = racing();
+    race_moves(
+        &mut room,
+        "ann",
+        &[Move::Rotate { domino: 0 }, Move::Rotate { domino: 1 }],
+        START,
+    );
+    let puzzle = puzzle();
+    let theirs = room.view(Some(1), START).game(&puzzle).unwrap();
+    assert_eq!(
+        theirs,
+        engine::Game::new(puzzle.board.clone(), puzzle.dominoes.clone())
+    );
+}
+
+#[test]
+fn a_racer_is_told_only_how_many_regions_the_other_has_completed() {
+    let mut room = racing();
+    let puzzle = puzzle();
+    let fresh = room.view(Some(1), START);
+    let mut most = 0;
+    let moves = solving_moves(&puzzle);
+    for &mv in &moves[..moves.len() - 1] {
+        race_moves(&mut room, "ann", &[mv], START);
+        let mut view = room.view(Some(1), START);
+        most = most.max(view.race.as_ref().unwrap().their_met);
+        // Apart from the count and the version, nothing has changed for Bo.
+        view.version = fresh.version;
+        view.race.as_mut().unwrap().their_met = 0;
+        assert_eq!(view, fresh);
+    }
+    assert!(most > 0);
+    assert_eq!(room.view(Some(0), START).race.unwrap().their_met, 0);
+    // A reader with no seat is shown no board at all.
+    assert!(room.view(None, START).game(&puzzle).is_err());
+}
+
+#[test]
+fn another_players_move_does_not_make_a_racers_stale() {
+    let mut room = racing();
+    room.apply("ann", 2, Move::Rotate { domino: 0 }, START)
+        .unwrap();
+    room.apply("bob", 2, Move::Rotate { domino: 0 }, START)
+        .unwrap();
+    // But one made against their own older board is refused.
+    let again = room.apply("ann", 2, Move::Rotate { domino: 0 }, START);
+    assert_eq!(again, Err(RoomError::Stale));
+    let ahead = room.apply("ann", 99, Move::Rotate { domino: 0 }, START);
+    assert_eq!(ahead, Err(RoomError::Stale));
+}
+
+#[test]
+fn the_first_valid_solution_wins_and_ends_the_race() {
+    let mut room = racing();
+    let moves = solving_moves(&puzzle());
+    let (last, before) = moves.split_last().unwrap();
+    race_moves(&mut room, "bob", before, START);
+    race_moves(&mut room, "ann", before, START);
+    race_moves(&mut room, "bob", &[*last], START + 42_000);
+    let won = room.view(Some(0), START).race.unwrap().winner.unwrap();
+    assert_eq!((won.seat, won.ms), (1, 42_000));
+    let version = room.version();
+    let late = room.apply("ann", version, *last, START + 42_001);
+    assert_eq!(late, Err(RoomError::Over));
+    assert_eq!(room.view(Some(0), START).race.unwrap().winner, Some(won));
+}
+
+#[test]
+fn a_race_takes_no_pings() {
+    let mut room = racing();
+    assert_eq!(room.ping("ann", Ping::Nice), Err(RoomError::NoPings));
+}
+
+#[test]
+fn one_rematch_deals_a_new_board_and_counts_down_again() {
+    let mut room = racing();
+    let next = generate(8, Difficulty::Easy, GENERATOR_VERSION).unwrap();
+    let early = room.rematch("ann", 1, next.clone(), START);
+    assert_eq!(early, Err(RoomError::Running));
+    race_moves(&mut room, "ann", &solving_moves(&puzzle()), START);
+    let stranger = room.rematch("eve", 1, next.clone(), START);
+    assert_eq!(stranger, Err(RoomError::NotSeated));
+    let old = room.version();
+    room.rematch("bob", 1, next.clone(), START).unwrap();
+    // The other player's tap, made at the same result, starts nothing more.
+    assert_eq!(
+        room.rematch("ann", 1, next.clone(), START),
+        Err(RoomError::Round)
+    );
+    let view = room.view(Some(0), START);
+    assert_eq!(view.seed, Some(8));
+    let race = view.race.clone().unwrap();
+    assert_eq!((race.round, race.winner), (2, None));
+    assert_eq!(race.starts_in_ms, Some(COUNTDOWN_MS));
+    assert!(view.game(&next).unwrap().placements().is_empty());
+    // A move left over from the last board is not made on this one.
+    let left = room.apply("ann", old, Move::Rotate { domino: 0 }, START + COUNTDOWN_MS);
+    assert_eq!(left, Err(RoomError::Stale));
+}
+
+#[test]
+fn a_shared_room_cannot_be_rematched() {
+    let mut room = pair();
+    let refused = room.rematch("ann", 1, puzzle(), 0);
+    assert_eq!(refused, Err(RoomError::NotRace));
+}
+
+#[test]
+fn a_stored_race_reads_back_the_same() {
+    let mut room = racing();
+    race_moves(&mut room, "ann", &solving_moves(&puzzle()), START);
+    let text = room.to_json();
+    assert_eq!(Room::from_json(&text), Ok(room));
+    // A winner whose board is not solved is damage.
+    let wrong = text.replace("\"seat\":0", "\"seat\":1");
+    assert_ne!(wrong, text);
+    assert!(Room::from_json(&wrong).is_err());
 }

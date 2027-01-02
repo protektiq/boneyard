@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use boneyard_api::{Request, Service};
 use tokio::runtime::Handle;
@@ -92,6 +92,7 @@ fn answer(stream: TcpStream, service: &Service, runtime: &Handle) -> std::io::Re
             query: target.split_once('?').map_or("", |(_, query)| query),
             token: token.as_deref(),
             address: &address,
+            now_ms: now_ms(),
         }));
         (answer.status, serde_json::to_string(&answer.reply)?)
     };
@@ -109,4 +110,10 @@ fn answer(stream: TcpStream, service: &Service, runtime: &Handle) -> std::io::Re
          connection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+/// Milliseconds since 1970.
+fn now_ms() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |time| time.as_millis() as u64)
 }

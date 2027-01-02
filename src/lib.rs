@@ -113,6 +113,8 @@ pub struct Request<'a> {
     pub token: Option<&'a str>,
     /// Where the request came from, for the rate limit.
     pub address: &'a str,
+    /// The time, in milliseconds since 1970, which times the races.
+    pub now_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,15 +165,17 @@ impl Service {
         &self.store
     }
 
-    /// `GET ?id=&version=` reads. `POST ?action=` creates, joins, or updates.
+    /// `GET ?id=&version=` reads. `POST ?action=` creates, joins, updates,
+    /// pings, or asks for a rematch.
     pub async fn handle(&self, request: Request<'_>) -> Answer {
         let query = Query(request.query);
         let answer = match (request.method, query.get("action")) {
-            ("GET", _) => self.read(query, request.token).await,
-            ("POST", Some("create")) => self.create(query, request.address).await,
-            ("POST", Some("join")) => self.join(query).await,
-            ("POST", Some("update")) => self.update(query, request.token).await,
-            ("POST", Some("ping")) => self.ping(query, request.token).await,
+            ("GET", _) => self.read(query, request).await,
+            ("POST", Some("create")) => self.create(query, request).await,
+            ("POST", Some("join")) => self.join(query, request.now_ms).await,
+            ("POST", Some("update")) => self.update(query, request).await,
+            ("POST", Some("rematch")) => self.rematch(query, request).await,
+            ("POST", Some("ping")) => self.ping(query, request).await,
             ("POST", _) => Err(refuse(400, "unknown action")),
             _ => Err(refuse(405, "use GET or POST")),
         };
@@ -191,33 +195,43 @@ impl Service {
     }
 
     /// A reader who sends a seat's token is also told which seat it holds.
-    async fn read(&self, query: Query<'_>, token: Option<&str>) -> Result<Answer, Refused> {
+    async fn read(&self, query: Query<'_>, request: Request<'_>) -> Result<Answer, Refused> {
         let id = query.id()?;
         let held: Option<u64> = query.optional("version")?;
         let (room, _) = self.load(id).await?;
+        let seat = request.token.and_then(|token| room.seat_of(token));
         let mut reply = RoomReply {
-            seat: token.and_then(|token| room.seat_of(token)),
+            seat,
             ..RoomReply::default()
         };
         if held == Some(room.version()) {
             reply.unchanged = true;
         } else {
-            reply.room = Some(room.view());
+            reply.room = Some(room.view(seat, request.now_ms));
         }
         Ok(Answer::new(200, reply))
     }
 
     /// On `board`, a world board's ID, or on a random board from `seed`,
-    /// `difficulty`, and `generator_version`.
-    async fn create(&self, query: Query<'_>, address: &str) -> Result<Answer, Refused> {
+    /// `difficulty`, and `generator_version`. `mode=race` makes a race, which
+    /// is on a random board.
+    async fn create(&self, query: Query<'_>, request: Request<'_>) -> Result<Answer, Refused> {
+        let race = match query.get("mode") {
+            None | Some("coop") => false,
+            Some("race") => true,
+            Some(_) => return Err(refuse(400, "mode is coop or race")),
+        };
         let wanted = Wanted::read(query)?;
+        if race && matches!(wanted, Wanted::World(..)) {
+            return Err(refuse(400, "a race is on a random board"));
+        }
         let name = query.name()?;
         // Counted before the board is built, which is the costly part.
-        if self.store.count_create(address).await? > CREATES_PER_HOUR {
+        if self.store.count_create(request.address).await? > CREATES_PER_HOUR {
             return Err(refuse(429, "too many new rooms; try again later"));
         }
         let (id, token) = (secret()?, secret()?);
-        let room = wanted.room(token.clone(), &name)?;
+        let room = wanted.room(token.clone(), &name, race)?;
         if !self.store.insert(&id, &room.to_json()).await? {
             return Err(refuse(500, "could not make a room; try again"));
         }
@@ -225,13 +239,13 @@ impl Service {
             id: Some(id),
             token: Some(token),
             seat: Some(0),
-            room: Some(room.view()),
+            room: Some(room.view(Some(0), request.now_ms)),
             ..RoomReply::default()
         };
         Ok(Answer::new(201, reply))
     }
 
-    async fn join(&self, query: Query<'_>) -> Result<Answer, Refused> {
+    async fn join(&self, query: Query<'_>, now: u64) -> Result<Answer, Refused> {
         let id = query.id()?;
         let name = query.name()?;
         let token = secret()?;
@@ -239,13 +253,13 @@ impl Service {
         for _ in 0..4 {
             let (mut room, old) = self.load(id).await?;
             let seat = room
-                .join(token.clone(), &name)
-                .map_err(|error| refusal(error, &room))?;
+                .join(token.clone(), &name, now)
+                .map_err(|error| refusal(error, &room, None, now))?;
             if self.store.swap(id, &old, &room.to_json()).await? {
                 let reply = RoomReply {
                     token: Some(token),
                     seat: Some(seat),
-                    room: Some(room.view()),
+                    room: Some(room.view(Some(seat), now)),
                     ..RoomReply::default()
                 };
                 return Ok(Answer::new(200, reply));
@@ -254,42 +268,71 @@ impl Service {
         Err(refuse(409, "the room is busy; try again"))
     }
 
-    async fn ping(&self, query: Query<'_>, token: Option<&str>) -> Result<Answer, Refused> {
+    async fn ping(&self, query: Query<'_>, request: Request<'_>) -> Result<Answer, Refused> {
         let id = query.id()?;
         let ping = query.ping()?;
+        let token = request.token.unwrap_or_default();
         // Not made against a version, so a move in the meantime does not matter.
-        for _ in 0..4 {
-            let (mut room, old) = self.load(id).await?;
-            room.ping(token.unwrap_or_default(), ping)
-                .map_err(|error| refusal(error, &room))?;
-            if self.store.swap(id, &old, &room.to_json()).await? {
-                let reply = RoomReply {
-                    room: Some(room.view()),
-                    ..RoomReply::default()
-                };
-                return Ok(Answer::new(200, reply));
-            }
-        }
-        Err(refuse(409, "the room is busy; try again"))
+        self.change(id, request, |room| room.ping(token, ping))
+            .await
     }
 
-    async fn update(&self, query: Query<'_>, token: Option<&str>) -> Result<Answer, Refused> {
+    async fn update(&self, query: Query<'_>, request: Request<'_>) -> Result<Answer, Refused> {
         let id = query.id()?;
         let version: u64 = query.number("version")?;
         let mv = query.mv()?;
-        let (mut room, old) = self.load(id).await?;
-        room.apply(token.unwrap_or_default(), version, mv)
-            .map_err(|error| refusal(error, &room))?;
-        if room.version() != version && !self.store.swap(id, &old, &room.to_json()).await? {
-            // Another change got there between the read and the write.
-            let (now, _) = self.load(id).await?;
-            return Err(refusal(RoomError::Stale, &now));
+        let token = request.token.unwrap_or_default();
+        // If another change gets there between the read and the write, the move
+        // is judged again against the room as it then is: a shared board's is
+        // out of date, and a racer's is still good unless the race is over.
+        self.change(id, request, |room| {
+            room.apply(token, version, mv, request.now_ms)
+        })
+        .await
+    }
+
+    /// Deals a finished race a new board. `round` is the one that finished.
+    async fn rematch(&self, query: Query<'_>, request: Request<'_>) -> Result<Answer, Refused> {
+        let id = query.id()?;
+        let round: u32 = query.number("round")?;
+        let token = request.token.unwrap_or_default();
+        let (room, _) = self.load(id).await?;
+        // Only a player in the room may have a board built.
+        if room.seat_of(token).is_none() {
+            return Err(refusal(RoomError::NotSeated, &room, None, request.now_ms));
         }
-        let reply = RoomReply {
-            room: Some(room.view()),
-            ..RoomReply::default()
-        };
-        Ok(Answer::new(200, reply))
+        let (version, difficulty) = room.dealt_as();
+        let mut seed = [0; 4];
+        random(&mut seed)?;
+        let puzzle = generate(u32::from_le_bytes(seed).into(), difficulty, version)
+            .map_err(|error| refuse(500, error))?;
+        self.change(id, request, |room| {
+            room.rematch(token, round, puzzle.clone(), request.now_ms)
+        })
+        .await
+    }
+
+    /// Changes a stored room, starting again if someone else changes it first.
+    async fn change(
+        &self,
+        id: &str,
+        request: Request<'_>,
+        make: impl Fn(&mut Room) -> Result<(), RoomError>,
+    ) -> Result<Answer, Refused> {
+        for _ in 0..8 {
+            let (mut room, old) = self.load(id).await?;
+            let seat = request.token.and_then(|token| room.seat_of(token));
+            let before = room.version();
+            make(&mut room).map_err(|error| refusal(error, &room, seat, request.now_ms))?;
+            if room.version() == before || self.store.swap(id, &old, &room.to_json()).await? {
+                let reply = RoomReply {
+                    room: Some(room.view(seat, request.now_ms)),
+                    ..RoomReply::default()
+                };
+                return Ok(Answer::new(200, reply));
+            }
+        }
+        Err(refuse(409, "the room is busy; try again"))
     }
 }
 
@@ -335,7 +378,7 @@ impl Wanted {
     }
 
     /// Builds the board, and a room on it.
-    fn room(self, token: String, name: &str) -> Result<Room, Refused> {
+    fn room(self, token: String, name: &str, race: bool) -> Result<Room, Refused> {
         let room = match self {
             Wanted::World(world, id) => {
                 let entry = world.board(&id).ok_or_else(|| refuse(400, "no board"))?;
@@ -352,25 +395,34 @@ impl Wanted {
             } => {
                 let puzzle: Puzzle =
                     generate(seed, difficulty, version).map_err(|error| refuse(400, error))?;
-                Room::new(puzzle, token, name)
+                if race {
+                    Room::race(puzzle, token, name)
+                } else {
+                    Room::new(puzzle, token, name)
+                }
             }
         };
         room.map_err(|error| refuse(400, error))
     }
 }
 
-/// A refused change. One made against an old version gets the room as it is
-/// now, which saves the player a read.
-fn refusal(error: RoomError, room: &Room) -> Refused {
+/// A refused change. One made against an old version or board gets the room as
+/// it is now, which saves the player in `seat` a read.
+fn refusal(error: RoomError, room: &Room, seat: Option<usize>, now: u64) -> Refused {
     let status = match error {
-        RoomError::Full | RoomError::Stale => 409,
+        RoomError::Full | RoomError::Stale | RoomError::Round => 409,
         RoomError::NotSeated | RoomError::NotYours => 403,
         RoomError::Name => 400,
-        RoomError::Move(_) => 422,
+        RoomError::NotStarted
+        | RoomError::Over
+        | RoomError::Running
+        | RoomError::NotRace
+        | RoomError::NoPings
+        | RoomError::Move(_) => 422,
     };
     let mut answer = refuse(status, error);
-    if error == RoomError::Stale {
-        answer.reply.room = Some(room.view());
+    if matches!(error, RoomError::Stale | RoomError::Round) {
+        answer.reply.room = Some(room.view(seat, now));
     }
     answer
 }
@@ -378,13 +430,17 @@ fn refusal(error: RoomError, room: &Room) -> Refused {
 /// 128 random bits as hexadecimal, too many to guess.
 fn secret() -> Result<String, Refused> {
     let mut bytes = [0; 16];
+    random(&mut bytes)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn random(bytes: &mut [u8]) -> Result<(), Refused> {
     std::fs::File::open("/dev/urandom")
-        .and_then(|mut source| source.read_exact(&mut bytes))
+        .and_then(|mut source| source.read_exact(bytes))
         .map_err(|error| {
             eprintln!("random numbers: {error}");
-            refuse(500, "could not make a secret")
-        })?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+            refuse(500, "could not get random numbers")
+        })
 }
 
 #[derive(Clone, Copy)]

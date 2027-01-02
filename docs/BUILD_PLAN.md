@@ -279,7 +279,7 @@ Vercel documents WebSockets for Node, Bun, and Python, but not for Rust. With fe
 
 **Done when:** two test players solve a board together, and the server refuses a move on a partner's domino.
 
-### [ ] 26. Head-to-head
+### [x] 26. Head-to-head
 
 **Build:** both players get the same board after a shared countdown. Each sees the opponent's count of completed regions and nothing else. The server judges the first valid solution. One tap starts a rematch.
 
@@ -444,3 +444,10 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2027-01-01 | 25 | "Look here" and "I need this cell" name a cell; "your turn" and "nice" do not. The room keeps each seat's latest ping, so `ROOM_VERSION` is 3 | A ping that points has to say where, and keeping only the latest stays small |
 | 2027-01-01 | 25 | A ping is not made against a version, but it raises it. A solved board takes none, and the buttons show only once both seats are taken | The partner's next read sees it; the room ends when solved |
 | 2027-01-01 | 25 | A room can be on any Catacombs board, locked for either player or not, in its fog. The server builds it from its own copy of the world file, and solving it together records no progress and shows no story | "Allow any adventure or random board"; progress and unlocking are one player's |
+| 2027-01-01 | 26 | A race is a mode of the engine's `Room` with a board for each seat, so `ROOM_VERSION` is 4. Every move still goes to the server, and one made against the player's own older board is refused, whatever the other player has done | One set of rooms, links, and seats; a shared version would make each racer's moves stale at every move of the other |
+| 2027-01-01 | 26 | The server names the board only once both seats are taken, then counts down 5 seconds and takes no move before the end. The service passes the engine the time, and players are told how long is left, not when | Neither player can study the board alone, and a wrong clock on a device does not matter |
+| 2027-01-01 | 26 | A racer is sent their own pieces, the other's count of met regions, and the winner with their time. Pings and hints are off in a race | "Nothing else", and a free hint would win a race |
+| 2027-01-01 | 26 | The first write that leaves a board solved wins. A change that meets another one in Redis is judged again against the new room, up to 8 times | Of two winning moves only one can be first, and two racers moving at once must both be taken |
+| 2027-01-01 | 26 | Either player's tap rematches, in the same room and at the same difficulty, with a seed the server draws. It names the race it saw finish, so two taps start one | One tap, and the link still works |
+| 2027-01-01 | 26 | Races are on random boards only | A Catacombs board may already be known to one player |
+| 2027-01-01 | 26 | A page waiting for a race to start or restart is read every 2 seconds even when hidden, and a finished race is read until the room expires | A player sending the link or reading the result must hear of the countdown; a phone that suspends the tab can still miss it |

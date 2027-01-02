@@ -1,17 +1,17 @@
-//! A game two players share through a server. The room says who is seated,
-//! whose each domino is, which moves are taken, and how many changes there have
-//! been. Names, tokens, clocks, and storage are the server's business and are
-//! passed in.
+//! A game two players hold on a server, either shared or raced. The room says
+//! who is seated, which moves are taken, what each player may see, and how many
+//! changes there have been. Names, tokens, the time, and storage are the
+//! server's business and are passed in.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::save::{PieceData, PuzzleData, hidden, pieces, read, set_out, write};
-use crate::{Cell, Difficulty, FogBoard, Game, JsonError, MoveError, Puzzle};
+use crate::{Cell, Difficulty, FogBoard, Game, JsonError, MoveError, Puzzle, RegionStatus};
 
 /// The version written into every stored room.
-pub const ROOM_VERSION: u32 = 3;
+pub const ROOM_VERSION: u32 = 4;
 
 /// The most players in a room.
 pub const SEATS: usize = 2;
@@ -19,7 +19,12 @@ pub const SEATS: usize = 2;
 /// The longest nickname, in characters.
 pub const NAME_LENGTH: usize = 20;
 
-/// Which seat may move a domino: the tray is dealt out in turn.
+/// How long, in milliseconds, between the second racer sitting down and the
+/// start.
+pub const COUNTDOWN_MS: u64 = 5_000;
+
+/// Which seat may move a domino of a shared board: the tray is dealt out in
+/// turn.
 pub fn owner(domino: usize) -> usize {
     domino % SEATS
 }
@@ -94,10 +99,34 @@ impl Move {
     }
 }
 
+/// Who solved a race first, and how long after the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Winner {
+    pub seat: usize,
+    pub ms: u64,
+}
+
+/// What a race keeps beside its boards.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Race {
+    /// Which board of the room this is, from 1.
+    round: u32,
+    /// When moves are first taken, in the server's milliseconds. None until
+    /// both seats are taken.
+    starts_at: Option<u64>,
+    /// The room's version when each seat's board last changed.
+    changed: [u64; SEATS],
+    winner: Option<Winner>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Room {
     puzzle: Puzzle,
-    game: Game,
+    /// The shared board, or in a race each seat's own.
+    games: Vec<Game>,
+    race: Option<Race>,
     /// Goes up by one with every change.
     version: u64,
     /// Each seated player's secret token, in seat order.
@@ -120,23 +149,44 @@ struct RoomData {
     world: Option<String>,
     pings: Vec<Pinged>,
     puzzle: PuzzleData,
+    boards: Vec<BoardData>,
+    race: Option<Race>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoardData {
     pieces: Vec<PieceData>,
     hidden: Vec<usize>,
 }
 
 impl Room {
-    /// A room with its creator in the first seat, at version 1.
+    /// A shared room with its creator in the first seat, at version 1.
     pub fn new(puzzle: Puzzle, token: String, name: &str) -> Result<Room, RoomError> {
         let game = Game::new(puzzle.board.clone(), puzzle.dominoes.clone());
         Ok(Room {
             puzzle,
-            game,
+            games: vec![game],
+            race: None,
             version: 1,
             names: vec![nickname(name)?],
             seats: vec![token],
             world: None,
             pings: Vec::new(),
         })
+    }
+
+    /// A room where each player solves the same board alone, against the other.
+    pub fn race(puzzle: Puzzle, token: String, name: &str) -> Result<Room, RoomError> {
+        let mut room = Room::new(puzzle, token, name)?;
+        room.games = vec![room.games[0].clone(); SEATS];
+        room.race = Some(Race {
+            round: 1,
+            starts_at: None,
+            changed: [1; SEATS],
+            winner: None,
+        });
+        Ok(room)
     }
 
     /// [`Room::new`] on a world's board, in its fog. `id` is the board's.
@@ -148,7 +198,7 @@ impl Room {
     ) -> Result<Room, RoomError> {
         let mut room = Room::new(board.puzzle.clone(), token, name)?;
         let (cells, dominoes) = (board.puzzle.board.clone(), board.puzzle.dominoes.clone());
-        room.game = Game::fogged(cells, dominoes, &board.fog);
+        room.games = vec![Game::fogged(cells, dominoes, &board.fog)];
         room.world = Some(id.to_string());
         Ok(room)
     }
@@ -157,8 +207,22 @@ impl Room {
         self.version
     }
 
-    pub fn game(&self) -> &Game {
-        &self.game
+    /// The board a seat plays on.
+    pub fn game(&self, seat: usize) -> &Game {
+        &self.games[self.board_of(seat)]
+    }
+
+    fn board_of(&self, seat: usize) -> usize {
+        if self.race.is_some() { seat % SEATS } else { 0 }
+    }
+
+    pub fn is_race(&self) -> bool {
+        self.race.is_some()
+    }
+
+    /// The generator version and difficulty a rematch is dealt with.
+    pub fn dealt_as(&self) -> (u32, Difficulty) {
+        (self.puzzle.generator_version, self.puzzle.difficulty)
     }
 
     /// Which seat a token holds.
@@ -166,56 +230,138 @@ impl Room {
         self.seats.iter().position(|seated| seated == token)
     }
 
-    /// Seats another player, and returns the seat.
-    pub fn join(&mut self, token: String, name: &str) -> Result<usize, RoomError> {
+    /// Seats another player, and returns the seat. In a race, filling the last
+    /// seat starts the countdown from `now`.
+    pub fn join(&mut self, token: String, name: &str, now: u64) -> Result<usize, RoomError> {
         if self.seats.len() >= SEATS {
             return Err(RoomError::Full);
         }
         self.names.push(nickname(name)?);
         self.seats.push(token);
         self.version += 1;
+        if self.seats.len() == SEATS
+            && let Some(race) = &mut self.race
+        {
+            race.starts_at = Some(now.saturating_add(COUNTDOWN_MS));
+            race.changed = [self.version; SEATS];
+        }
         Ok(self.seats.len() - 1)
     }
 
-    /// Makes a seated player's move, if it was made against the room as it is
-    /// now. A refused move changes nothing, and neither does one with no
-    /// effect, so only a real change raises the version.
-    pub fn apply(&mut self, token: &str, version: u64, mv: Move) -> Result<(), RoomError> {
+    /// Makes a seated player's move, if it was made against their board as it
+    /// is now. A refused move changes nothing, and neither does one with no
+    /// effect, so only a real change raises the version. The first move to
+    /// solve a racer's board wins the race.
+    pub fn apply(
+        &mut self,
+        token: &str,
+        version: u64,
+        mv: Move,
+        now: u64,
+    ) -> Result<(), RoomError> {
         let Some(seat) = self.seat_of(token) else {
             return Err(RoomError::NotSeated);
         };
-        // A domino that does not exist is the game's to refuse.
-        let domino = mv.domino();
-        if domino < self.game.dominoes().len() && owner(domino) != seat {
-            return Err(RoomError::NotYours);
+        let board = self.board_of(seat);
+        match &self.race {
+            Some(race) => {
+                if race.starts_at.is_none_or(|start| now < start) {
+                    return Err(RoomError::NotStarted);
+                }
+                if race.winner.is_some() {
+                    return Err(RoomError::Over);
+                }
+                // The other player's moves are on another board.
+                if version < race.changed[seat] || version > self.version {
+                    return Err(RoomError::Stale);
+                }
+            }
+            None => {
+                // A domino that does not exist is the game's to refuse.
+                let domino = mv.domino();
+                if domino < self.games[board].dominoes().len() && owner(domino) != seat {
+                    return Err(RoomError::NotYours);
+                }
+                if version != self.version {
+                    return Err(RoomError::Stale);
+                }
+                if self.games[board].is_solved() {
+                    return Err(RoomError::Move(MoveError::Solved));
+                }
+            }
         }
-        if version != self.version {
-            return Err(RoomError::Stale);
-        }
-        if self.game.is_solved() {
-            return Err(RoomError::Move(MoveError::Solved));
-        }
-        let mut next = self.game.clone();
+        let mut next = self.games[board].clone();
         mv.make(&mut next).map_err(RoomError::Move)?;
-        if next != self.game {
-            self.game = next;
-            self.version += 1;
+        if next == self.games[board] {
+            return Ok(());
         }
+        self.version += 1;
+        if let Some(race) = &mut self.race {
+            race.changed[seat] = self.version;
+            if let Some(start) = race.starts_at
+                && next.is_solved()
+            {
+                race.winner = Some(Winner {
+                    seat,
+                    ms: now.saturating_sub(start),
+                });
+            }
+        }
+        self.games[board] = next;
+        Ok(())
+    }
+
+    /// Deals a finished race's players a new board and counts down again.
+    /// `round` is the one the player saw finish, so that two taps at one result
+    /// start one rematch.
+    pub fn rematch(
+        &mut self,
+        token: &str,
+        round: u32,
+        puzzle: Puzzle,
+        now: u64,
+    ) -> Result<(), RoomError> {
+        if self.seat_of(token).is_none() {
+            return Err(RoomError::NotSeated);
+        }
+        let Some(race) = &mut self.race else {
+            return Err(RoomError::NotRace);
+        };
+        if round != race.round {
+            return Err(RoomError::Round);
+        }
+        if race.winner.is_none() {
+            return Err(RoomError::Running);
+        }
+        self.version += 1;
+        *race = Race {
+            round: round.saturating_add(1),
+            starts_at: Some(now.saturating_add(COUNTDOWN_MS)),
+            changed: [self.version; SEATS],
+            winner: None,
+        };
+        let game = Game::new(puzzle.board.clone(), puzzle.dominoes.clone());
+        self.games = vec![game; SEATS];
+        self.puzzle = puzzle;
         Ok(())
     }
 
     /// Keeps a seated player's ping in place of their last. It is not made
-    /// against a version, and a solved board, which ends the room, takes none.
+    /// against a version. A solved board, which ends the room, takes none, and
+    /// neither does a race.
     pub fn ping(&mut self, token: &str, ping: Ping) -> Result<(), RoomError> {
         let Some(seat) = self.seat_of(token) else {
             return Err(RoomError::NotSeated);
         };
-        if self.game.is_solved() {
+        if self.race.is_some() {
+            return Err(RoomError::NoPings);
+        }
+        if self.games[0].is_solved() {
             return Err(RoomError::Move(MoveError::Solved));
         }
         if ping
             .cell()
-            .is_some_and(|at| !self.game.board().contains(at))
+            .is_some_and(|at| !self.puzzle.board.contains(at))
         {
             return Err(RoomError::Move(MoveError::OffBoard));
         }
@@ -229,19 +375,48 @@ impl Room {
         Ok(())
     }
 
-    /// What players are told: no tokens and no solution.
-    pub fn view(&self) -> RoomView {
+    /// What the player in `seat` is told at `now`: no tokens and no solution.
+    /// A racer sees their own board and how many regions the other has
+    /// completed, and never where the other's dominoes are. Until both are
+    /// seated a race does not name its board.
+    pub fn view(&self, seat: Option<usize>, now: u64) -> RoomView {
+        let race = self.race.as_ref().map(|race| {
+            let met = |seat: usize| {
+                let statuses = self.games[(seat + 1) % SEATS].statuses();
+                statuses
+                    .iter()
+                    .filter(|&&status| status == RegionStatus::Met)
+                    .count()
+            };
+            RaceView {
+                round: race.round,
+                starts_in_ms: race.starts_at.map(|start| start.saturating_sub(now)),
+                their_met: seat.map_or(0, met),
+                winner: race.winner,
+            }
+        });
+        let hidden_board = race
+            .as_ref()
+            .is_some_and(|race| race.starts_in_ms.is_none());
+        let game = match (&self.race, seat) {
+            (None, _) => Some(&self.games[0]),
+            (Some(_), seat) => seat.map(|seat| self.game(seat)),
+        };
         RoomView {
             version: self.version,
-            seed: self.puzzle.seed,
+            seed: (!hidden_board).then_some(self.puzzle.seed),
             difficulty: self.puzzle.difficulty,
             generator_version: self.puzzle.generator_version,
             names: self.names.clone(),
             world: self.world.clone(),
             pings: self.pings.clone(),
-            pieces: pieces(&self.game),
-            hidden: hidden(&self.game),
-            solved: self.game.is_solved(),
+            pieces: game.map(pieces).unwrap_or_default(),
+            hidden: game.map(hidden).unwrap_or_default(),
+            solved: match &race {
+                Some(race) => race.winner.is_some(),
+                None => self.games[0].is_solved(),
+            },
+            race,
         }
     }
 
@@ -254,8 +429,15 @@ impl Room {
             world: self.world.clone(),
             pings: self.pings.clone(),
             puzzle: PuzzleData::from(&self.puzzle),
-            pieces: pieces(&self.game),
-            hidden: hidden(&self.game),
+            boards: self
+                .games
+                .iter()
+                .map(|game| BoardData {
+                    pieces: pieces(game),
+                    hidden: hidden(game),
+                })
+                .collect(),
+            race: self.race.clone(),
         })
     }
 
@@ -270,7 +452,33 @@ impl Room {
             return Err(JsonError::Damaged("the seats are wrong"));
         }
         let puzzle = data.puzzle.puzzle()?;
-        let game = set_out(&puzzle.board, &puzzle.dominoes, &data.pieces, &data.hidden)?;
+        if data.boards.len() != data.race.as_ref().map_or(1, |_| SEATS) {
+            return Err(JsonError::Damaged("the boards are wrong"));
+        }
+        let games = data
+            .boards
+            .iter()
+            .map(|board| {
+                set_out(
+                    &puzzle.board,
+                    &puzzle.dominoes,
+                    &board.pieces,
+                    &board.hidden,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let fair = |race: &Race| {
+            race.round > 0
+                && race.starts_at.is_some() == (data.seats.len() == SEATS)
+                && race.changed.iter().all(|&at| at <= data.revision)
+                && race
+                    .winner
+                    .is_none_or(|winner| games.get(winner.seat).is_some_and(Game::is_solved))
+                && data.pings.is_empty()
+        };
+        if !data.race.as_ref().is_none_or(fair) {
+            return Err(JsonError::Damaged("the race is wrong"));
+        }
         let sent = |(at, sent): (usize, &Pinged)| {
             sent.seat < data.seats.len()
                 && sent.number <= data.revision
@@ -282,7 +490,8 @@ impl Room {
         }
         Ok(Room {
             puzzle,
-            game,
+            games,
+            race: data.race,
             version: data.revision,
             seats: data.seats,
             names: data.names,
@@ -297,7 +506,9 @@ impl Room {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomView {
     pub version: u64,
-    pub seed: u64,
+    /// Not sent for a race that is still waiting for its second player.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     pub difficulty: Difficulty,
     pub generator_version: u32,
     /// The seated players' nicknames, in seat order.
@@ -308,16 +519,41 @@ pub struct RoomView {
     /// Each seat's latest ping, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pings: Vec<Pinged>,
+    /// The shared board, or the reader's own in a race.
     pieces: Vec<PieceData>,
     hidden: Vec<usize>,
+    /// Whether the board, or the race, is finished.
     pub solved: bool,
+    /// Given when the room is a race.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub race: Option<RaceView>,
+}
+
+/// A race as one of its players sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RaceView {
+    pub round: u32,
+    /// How long until the start, or 0 once under way. None until both players
+    /// are seated. A length and not a time, so a wrong clock does not matter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_in_ms: Option<u64>,
+    /// How many regions the other player has completed.
+    pub their_met: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner: Option<Winner>,
 }
 
 impl RoomView {
-    /// The shared game, set out on the puzzle this view names.
+    /// The reader's game, set out on the puzzle this view names.
     pub fn game(&self, puzzle: &Puzzle) -> Result<Game, JsonError> {
         let named = (self.seed, self.difficulty, self.generator_version);
-        if named != (puzzle.seed, puzzle.difficulty, puzzle.generator_version) {
+        if named
+            != (
+                Some(puzzle.seed),
+                puzzle.difficulty,
+                puzzle.generator_version,
+            )
+        {
             return Err(JsonError::Damaged("another puzzle's room"));
         }
         set_out(&puzzle.board, &puzzle.dominoes, &self.pieces, &self.hidden)
@@ -361,6 +597,17 @@ pub enum RoomError {
     Stale,
     /// A nickname that is empty, too long, or not plain text.
     Name,
+    /// A race that is not yet under way.
+    NotStarted,
+    /// A race that has been won.
+    Over,
+    /// A rematch asked of a race still being run.
+    Running,
+    /// A rematch asked of a board that has already been replaced.
+    Round,
+    /// A rematch asked of a shared room.
+    NotRace,
+    NoPings,
     Move(MoveError),
 }
 
@@ -372,6 +619,12 @@ impl fmt::Display for RoomError {
             RoomError::NotYours => write!(f, "that domino is your partner's"),
             RoomError::Stale => write!(f, "the room has changed since you last read it"),
             RoomError::Name => write!(f, "a nickname is 1 to {NAME_LENGTH} characters"),
+            RoomError::NotStarted => write!(f, "the race has not started"),
+            RoomError::Over => write!(f, "the race is over"),
+            RoomError::Running => write!(f, "the race is still being run"),
+            RoomError::Round => write!(f, "that race has already been rematched"),
+            RoomError::NotRace => write!(f, "only a race can be rematched"),
+            RoomError::NoPings => write!(f, "racers send no pings"),
             RoomError::Move(error) => write!(f, "{error}"),
         }
     }

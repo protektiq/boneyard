@@ -69,6 +69,12 @@ fn fill(document: &JsValue, selector: &str, value: &str) {
     send(document, selector, "Event", "input", &[]);
 }
 
+fn choose(document: &JsValue, selector: &str, value: &str) {
+    let select = &all(document, selector)[0];
+    js_sys::Reflect::set(select, &"value".into(), &value.into()).expect("settable");
+    send(document, selector, "Event", "change", &[]);
+}
+
 /// Takes a domino from the tray to the board by keyboard.
 fn lay(document: &JsValue, domino: usize) {
     let selector = format!(".tray button.bone[data-domino='{domino}']");
@@ -126,14 +132,14 @@ async fn drag(document: &JsValue, domino: usize, cells: [Cell; 2]) {
 }
 
 /// Lays this player's share of the generator's solution, turning each domino in
-/// the tray first.
-async fn lay_share(document: &JsValue, puzzle: &Puzzle, seat: usize) {
+/// the tray first. With no seat, lays all of it, as a racer does.
+async fn lay_share(document: &JsValue, puzzle: &Puzzle, seat: Option<usize>) {
     for placed in &puzzle.solution {
         let [(a, x), (b, y)] = placed.halves();
         let domino = (puzzle.dominoes.iter())
             .position(|d| (d.first(), d.second()) == (x, y) || (d.first(), d.second()) == (y, x))
             .expect("in the tray");
-        if owner(domino) != seat {
+        if seat.is_some_and(|seat| owner(domino) != seat) {
             continue;
         }
         let (first, second) = if puzzle.dominoes[domino].first() == x {
@@ -194,13 +200,27 @@ impl Player {
 /// Ann opens a room and Bo follows the link. Both tabs share one storage here,
 /// so Ann's seat is taken out of it before Bo arrives, as on another machine.
 async fn two_players() -> (Player, Player, String) {
+    players(false).await
+}
+
+async fn players(race: bool) -> (Player, Player, String) {
     call(&storage(), "clear", &[]);
     let ann = Player::arrive(None);
     click(&ann.page, "button.friend");
     wait_for(&ann.page, "input.nickname").await;
     fill(&ann.page, "input.nickname", "Ann");
+    if race {
+        choose(&ann.page, "#room-kind", "race");
+    }
     click(&ann.page, "button.open-room");
     wait_for(&ann.page, ".invite").await;
+    if race {
+        assert!(
+            all(&ann.page, ".board").is_empty(),
+            "no board to study alone"
+        );
+        assert!(text(&ann.page, ".countdown").contains("when your friend joins"));
+    }
     let link = text(&ann.page, ".invite");
     let (_, id) = link.split_once("?room=").expect("a link to the room");
     let id = id.to_string();
@@ -326,9 +346,9 @@ async fn two_players_solve_a_board_together() {
     assert_eq!(laid(&ann.page), 0);
     assert!(text(&ann.page, ".said").contains("Bo's"));
 
-    lay_share(&ann.page, &puzzle, 0).await;
+    lay_share(&ann.page, &puzzle, Some(0)).await;
     until(&bo.page, "Ann's half", |page| laid(page) == half).await;
-    lay_share(&bo.page, &puzzle, 1).await;
+    lay_share(&bo.page, &puzzle, Some(1)).await;
     for page in [&ann.page, &bo.page] {
         until(page, "the board solved", |page| {
             text(page, ".message").starts_with("Solved")
@@ -367,9 +387,7 @@ async fn a_room_on_a_catacombs_board_is_fogged_for_both() {
     click(&ann.page, "button.friend");
     wait_for(&ann.page, "input.nickname").await;
     fill(&ann.page, "input.nickname", "Ann");
-    let select = &all(&ann.page, "#room-size")[0];
-    js_sys::Reflect::set(select, &"value".into(), &"catacombs-1".into()).expect("settable");
-    send(&ann.page, "#room-size", "Event", "change", &[]);
+    choose(&ann.page, "#room-size", "catacombs-1");
     click(&ann.page, "button.open-room");
     wait_for(&ann.page, ".board .cell.fogged").await;
     assert_eq!(text(&ann.page, ".lobby .seed"), "Catacombs: Board 1");
@@ -390,6 +408,75 @@ async fn a_room_on_a_catacombs_board_is_fogged_for_both() {
         all(&bo.page, ".cell.fogged").len(),
         all(&ann.page, ".cell.fogged").len()
     );
+    ann.leave();
+    bo.leave();
+}
+
+/// The board a racer's page says it is on.
+fn raced_board(page: &JsValue) -> Puzzle {
+    let seed = text(page, ".lobby .seed");
+    let seed = seed.strip_prefix("seed ").and_then(|s| s.parse().ok());
+    generate(seed.expect("a seed"), Difficulty::Easy, GENERATOR_VERSION).expect("a board")
+}
+
+#[wasm_bindgen_test]
+async fn a_race_counts_down_is_judged_and_is_rematched() {
+    let (ann, bo, _) = players(true).await;
+    for page in [&ann.page, &bo.page] {
+        until(page, "the countdown", |page| {
+            text(page, ".countdown").starts_with("Starting in")
+        })
+        .await;
+        assert!(all(page, ".board").is_empty(), "no board before the start");
+    }
+    wait_for(&ann.page, ".board").await;
+    wait_for(&bo.page, ".board").await;
+    let puzzle = raced_board(&ann.page);
+    assert_eq!(puzzle, raced_board(&bo.page));
+    let regions = puzzle.board.regions().len();
+    assert_eq!(
+        text(&bo.page, ".rival"),
+        format!("Ann: 0 of {regions} regions")
+    );
+    // Every domino is a racer's own, and there is no hint or ping.
+    let dominoes = puzzle.dominoes.len();
+    assert_eq!(all(&bo.page, ".tray button.bone").len(), dominoes);
+    assert!(all(&bo.page, "button.hint").is_empty());
+    assert!(all(&bo.page, ".pings").is_empty());
+    assert!(all(&bo.page, "button.rematch").is_empty());
+
+    lay_share(&ann.page, &puzzle, None).await;
+    until(&ann.page, "Ann's win", |page| {
+        text(page, ".result-line").starts_with("You won in ")
+    })
+    .await;
+    until(&bo.page, "Ann's win", |page| {
+        text(page, ".result-line").starts_with("Ann won in ")
+    })
+    .await;
+    assert_eq!(
+        text(&bo.page, ".rival"),
+        format!("Ann: {regions} of {regions} regions")
+    );
+    assert_eq!(laid(&bo.page), 0, "none of Ann's dominoes");
+    // The race is over, so the loser's board stays as it was.
+    lay(&bo.page, 0);
+    sleep(100).await;
+    assert_eq!(laid(&bo.page), 0);
+    let wide = number(&get(&bo.page, "documentElement"), "scrollWidth");
+    assert!(wide <= 360.0, "{wide} px");
+
+    click(&bo.page, "button.rematch");
+    let old = puzzle.seed;
+    for page in [&ann.page, &bo.page] {
+        until(page, "a new board", |page| {
+            !all(page, ".board").is_empty() && text(page, ".lobby .seed") != format!("seed {old}")
+        })
+        .await;
+        assert_eq!(laid(page), 0);
+        assert!(all(page, "button.rematch").is_empty());
+    }
+    assert_eq!(raced_board(&ann.page), raced_board(&bo.page));
     ann.leave();
     bo.leave();
 }

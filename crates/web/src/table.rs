@@ -21,7 +21,7 @@ mod run;
 pub use play::Play;
 pub use run::RunActions;
 
-/// A board shared with a friend.
+/// A board held by a room: shared with a friend, or raced against one.
 #[derive(Clone, Copy)]
 pub struct Shared {
     /// The game as the room has it, with this player's unanswered moves.
@@ -36,6 +36,16 @@ pub struct Shared {
     pub on_move: Callback<engine::Move>,
     /// Told each ping this player sends.
     pub on_ping: Callback<Ping>,
+    /// Given in a race, where the board is this player's alone, and true once
+    /// the race is won.
+    pub race: Option<Signal<bool>>,
+}
+
+impl Shared {
+    /// Whether two players share this one board.
+    fn together(self) -> bool {
+        self.race.is_none()
+    }
 }
 
 use coop::{PingBar, PingMark, PingTargets, Pointing};
@@ -206,6 +216,9 @@ impl Table {
     /// Makes a move, if the engine allows it. A domino that changes between
     /// tray and board gets a new button, so focus is put back on it.
     fn act(self, index: usize, step: Move) {
+        if self.lost() {
+            return;
+        }
         if !self.mine(index) {
             self.refuse_theirs();
             return;
@@ -241,6 +254,12 @@ impl Table {
                 let _ = button.focus();
             }
         });
+    }
+
+    /// Whether a race has been won, which leaves the board as it is.
+    fn lost(self) -> bool {
+        let race = self.shared.and_then(|shared| shared.race);
+        race.is_some_and(|over| over.get_untracked())
     }
 
     fn refuse_theirs(self) {
@@ -332,7 +351,7 @@ impl Table {
             let game = play.game();
             let statuses = game.statuses();
             if game.is_solved() {
-                // Two clocks would disagree, so a shared board has none.
+                // Two clocks would disagree, so a room's board has none.
                 if self.shared.is_some() {
                     return "Solved. Every region checks out.".to_string();
                 }
@@ -417,7 +436,7 @@ impl Table {
     }
 
     fn press(self, index: usize, event: PointerEvent) {
-        let over = self.play.with_untracked(Play::over);
+        let over = self.play.with_untracked(Play::over) || self.lost();
         if event.button() != 0 || self.drag.get_untracked().is_some() || over {
             return;
         }
@@ -832,7 +851,7 @@ pub fn PlayTable(
             })
             .collect_view()
     };
-    let tray = match shared {
+    let tray = match shared.filter(|shared| shared.together()) {
         None => view! {
             <h2>"The tray"</h2>
             <ul>{slots(None)}</ul>
@@ -887,9 +906,12 @@ pub fn PlayTable(
                         .into_any()
                 }
             }}
-            <HintButton table in_run=run.is_some()/>
+            // A hint would solve a race for whoever pressed it most.
+            {shared
+                .is_none_or(Shared::together)
+                .then(|| view! { <HintButton table in_run=run.is_some()/> })}
         </div>
-        {shared.is_some().then(|| view! { <PingBar table/> })}
+        {shared.is_some_and(Shared::together).then(|| view! { <PingBar table/> })}
         <HintPanel table/>
         <p class="message" class:solved=move || table.solved() role="status">
             {move || table.message()}
@@ -960,7 +982,8 @@ pub fn PlayTable(
         <p class="help">
             "Drag a domino onto the board. Click it to turn it clockwise. "
             "Keyboard: Tab to a domino, Enter to turn it, arrow keys to place or move it, "
-            "Delete to send it back. Hint explains the next step."
+            "Delete to send it back."
+            {shared.is_none_or(Shared::together).then_some(" Hint explains the next step.")}
             {run
                 .is_some()
                 .then_some(

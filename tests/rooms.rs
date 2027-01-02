@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use boneyard_api::{Answer, CREATES_PER_HOUR, ROOM_SECONDS, Request, Service};
-use engine::{Difficulty, GENERATOR_VERSION, generate};
+use engine::{COUNTDOWN_MS, Difficulty, GENERATOR_VERSION, generate};
 
 struct Redis {
     server: Child,
@@ -67,6 +67,7 @@ async fn get(service: &Service, query: &str) -> Answer {
             method: "GET",
             query,
             token: None,
+            now_ms: 0,
             address: "192.0.2.1",
         })
         .await
@@ -78,6 +79,7 @@ async fn post(service: &Service, query: &str, token: Option<&str>) -> Answer {
             method: "POST",
             query,
             token,
+            now_ms: 0,
             address: "192.0.2.1",
         })
         .await
@@ -322,6 +324,7 @@ async fn bad_requests_and_missing_rooms_are_named() {
             method: "DELETE",
             query: "",
             token: None,
+            now_ms: 0,
             address: "192.0.2.1",
         })
         .await;
@@ -377,6 +380,7 @@ async fn creating_rooms_is_rate_limited_by_address() {
             method: "POST",
             query: &create_query(),
             token: None,
+            now_ms: 0,
             address: "198.51.100.2",
         })
         .await;
@@ -422,6 +426,7 @@ async fn players_are_named_and_a_token_says_which_seat_it_holds() {
                     method: "GET",
                     query: &format!("id={id}&version={version}"),
                     token,
+                    now_ms: 0,
                     address: "192.0.2.1",
                 })
                 .await;
@@ -568,4 +573,161 @@ async fn a_room_can_be_made_on_a_world_board() {
     assert_eq!(room.world.as_deref(), Some("catacombs-1"));
     let unknown = "action=create&board=nowhere&name=416e6e";
     assert_eq!(post(&service, unknown, None).await.status, 400);
+}
+
+const START: u64 = COUNTDOWN_MS;
+
+async fn at(service: &Service, method: &str, query: &str, token: &str, now_ms: u64) -> Answer {
+    service
+        .handle(Request {
+            method,
+            query,
+            token: Some(token),
+            address: "192.0.2.1",
+            now_ms,
+        })
+        .await
+}
+
+/// A race with both seats taken at time 0, and their tokens.
+async fn racers(service: &Service) -> (String, [String; 2]) {
+    let made = post(service, &format!("{}&mode=race", create_query()), None).await;
+    assert_eq!(made.status, 201, "{made:?}");
+    assert_eq!(
+        made.reply.room.unwrap().seed,
+        None,
+        "no board to study alone"
+    );
+    let (id, ann) = (made.reply.id.unwrap(), made.reply.token.unwrap());
+    let joined = post(service, &format!("action=join&id={id}&name=426f"), None).await;
+    assert_eq!(joined.status, 200, "{joined:?}");
+    let race = joined.reply.room.unwrap().race.unwrap();
+    assert_eq!(race.starts_in_ms, Some(COUNTDOWN_MS));
+    (id, [ann, joined.reply.token.unwrap()])
+}
+
+/// Sends one seat's moves, and returns the version reached.
+async fn run_moves(
+    service: &Service,
+    id: &str,
+    token: &str,
+    mut version: u64,
+    moves: &[String],
+) -> u64 {
+    for mv in moves {
+        let query = format!("action=update&id={id}&version={version}&{mv}");
+        let taken = at(service, "POST", &query, token, START).await;
+        assert_eq!(taken.status, 200, "{taken:?}");
+        version = taken.reply.room.unwrap().version;
+    }
+    version
+}
+
+#[tokio::test]
+async fn a_race_sends_no_opponent_placements() {
+    let redis = Redis::start().await;
+    let service = redis.service().await;
+    let (id, [ann, bo]) = racers(&service).await;
+    let puzzle = generate(7, Difficulty::Easy, GENERATOR_VERSION).unwrap();
+    let moves: Vec<String> = solving_updates(&puzzle).into_iter().map(|u| u.1).collect();
+    let mut version = 2;
+    for mv in &moves {
+        version = run_moves(&service, &id, &ann, version, std::slice::from_ref(mv)).await;
+        for token in [bo.as_str(), "guess"] {
+            let read = at(&service, "GET", &format!("id={id}"), token, START).await;
+            let room = read.reply.room.unwrap();
+            let placed = room.game(&puzzle).map(|game| game.placements().len());
+            assert!(matches!(placed, Ok(0) | Err(_)), "{placed:?}");
+        }
+    }
+    let read = at(&service, "GET", &format!("id={id}"), &bo, START).await;
+    let room = read.reply.room.unwrap();
+    assert!(room.solved);
+    assert_eq!(room.race.unwrap().winner.unwrap().seat, 0);
+}
+
+#[tokio::test]
+async fn two_near_simultaneous_wins_produce_one_winner() {
+    let redis = Redis::start().await;
+    let first = redis.service().await;
+    let second = redis.service().await;
+    let puzzle = generate(7, Difficulty::Easy, GENERATOR_VERSION).unwrap();
+    let moves: Vec<String> = solving_updates(&puzzle).into_iter().map(|u| u.1).collect();
+    let (last, before) = moves.split_last().unwrap();
+    for round in 0..10 {
+        let (id, [ann, bo]) = racers(&first).await;
+        let a = run_moves(&first, &id, &ann, 2, before).await;
+        let b = run_moves(&first, &id, &bo, a, before).await;
+        let a = format!("action=update&id={id}&version={a}&{last}");
+        let b = format!("action=update&id={id}&version={b}&{last}");
+        let (a, b) = tokio::join!(
+            at(&first, "POST", &a, &ann, START),
+            at(&second, "POST", &b, &bo, START),
+        );
+        let mut statuses = [a.status, b.status];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [200, 422], "round {round}: {a:?} {b:?}");
+        let winner = if a.status == 200 { 0 } else { 1 };
+        let read = get(&first, &format!("id={id}")).await;
+        let race = read.reply.room.unwrap().race.unwrap();
+        assert_eq!(race.winner.unwrap().seat, winner);
+    }
+}
+
+#[tokio::test]
+async fn racers_moving_at_once_are_both_taken() {
+    let redis = Redis::start().await;
+    let first = redis.service().await;
+    let second = redis.service().await;
+    let (id, [ann, bo]) = racers(&first).await;
+    let mut version = 2;
+    for round in 0..30 {
+        let query = turn(&id, version, 0);
+        let (a, b) = tokio::join!(
+            at(&first, "POST", &query, &ann, START),
+            at(&second, "POST", &query, &bo, START),
+        );
+        assert_eq!([a.status, b.status], [200, 200], "round {round}");
+        version += 2;
+    }
+}
+
+#[tokio::test]
+async fn one_tap_starts_a_rematch() {
+    let redis = Redis::start().await;
+    let service = redis.service().await;
+    let (id, [ann, bo]) = racers(&service).await;
+    let rematch = format!("action=rematch&id={id}&round=1");
+    let early = at(&service, "POST", &rematch, &ann, START).await;
+    assert_eq!(early.status, 422, "{early:?}");
+    let puzzle = generate(7, Difficulty::Easy, GENERATOR_VERSION).unwrap();
+    let moves: Vec<String> = solving_updates(&puzzle).into_iter().map(|u| u.1).collect();
+    run_moves(&service, &id, &ann, 2, &moves).await;
+    let (a, b) = tokio::join!(
+        at(&service, "POST", &rematch, &ann, START),
+        at(&service, "POST", &rematch, &bo, START),
+    );
+    let mut statuses = [a.status, b.status];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409]);
+    let rooms = [a, b].map(|answer| answer.reply.room.unwrap());
+    assert_eq!(rooms[0].seed, rooms[1].seed);
+    assert_ne!(rooms[0].seed, Some(7));
+    for room in rooms {
+        let race = room.race.unwrap();
+        assert_eq!((race.round, race.starts_in_ms), (2, Some(COUNTDOWN_MS)));
+        assert_eq!(race.winner, None);
+    }
+}
+
+#[tokio::test]
+async fn a_race_is_on_a_random_board() {
+    let redis = Redis::start().await;
+    let service = redis.service().await;
+    for query in [
+        "action=create&mode=race&board=catacombs-1&name=416e6e",
+        "action=create&mode=duel&seed=1&difficulty=easy&generator_version=2&name=416e6e",
+    ] {
+        assert_eq!(post(&service, query, None).await.status, 400, "{query}");
+    }
 }

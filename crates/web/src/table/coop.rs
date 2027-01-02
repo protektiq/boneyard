@@ -40,7 +40,8 @@ fn place(cell: Cell) -> String {
 impl Table {
     /// Whether this player may move a domino.
     pub(super) fn mine(self, index: usize) -> bool {
-        self.shared.is_none_or(|shared| owner(index) == shared.seat)
+        self.shared
+            .is_none_or(|shared| !shared.together() || owner(index) == shared.seat)
     }
 
     /// What the other player is called.

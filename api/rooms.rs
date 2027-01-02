@@ -1,6 +1,8 @@
 //! `/api/rooms`: create, join, read, and update a shared game. The work is in
 //! `boneyard_api`; this turns HTTP into it and back.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use boneyard_api::{Answer, Refused, Request, Service, refuse};
 use tokio::sync::OnceCell;
 use vercel_runtime::{Error, Response, ResponseBody, run, service_fn};
@@ -26,6 +28,7 @@ async fn handler(request: vercel_runtime::Request) -> Result<Response<ResponseBo
                     query: request.uri().query().unwrap_or_default(),
                     token: header("x-room-token"),
                     address,
+                    now_ms: now_ms(),
                 })
                 .await
         }
@@ -53,4 +56,10 @@ fn respond(answer: Answer) -> Result<Response<ResponseBody>, Error> {
         .header("content-type", "application/json")
         .header("cache-control", "no-store")
         .body(ResponseBody::from(body))?)
+}
+
+/// Milliseconds since 1970.
+fn now_ms() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |time| time.as_millis() as u64)
 }

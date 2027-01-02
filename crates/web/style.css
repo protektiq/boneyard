@@ -933,6 +933,32 @@ select {
   margin: 0;
 }
 
+/* A race: the count before the start, and how far the other player is. */
+.countdown {
+  margin: 12px 8px;
+  text-align: center;
+  font: 700 32px/1.2 var(--serif);
+}
+
+.countdown:empty {
+  margin: 0;
+}
+
+.lobby .rival {
+  font-size: 15px;
+}
+
+.lobby .result-line:empty {
+  min-height: 0;
+  margin: 0;
+}
+
+.again {
+  display: flex;
+  justify-content: center;
+  margin: 0 8px 10px;
+}
+
 .choice .offer {
   display: block;
   width: 100%;

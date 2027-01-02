@@ -1,22 +1,23 @@
 //! Playing with a friend: opening a room, joining one by its link, and keeping
-//! the two boards in step.
+//! the two boards in step, or racing on two boards that are alike.
 
 use std::time::Duration;
 
 use engine::{
-    Difficulty, GENERATOR_VERSION, Game, Move, NAME_LENGTH, Ping, Pinged, Puzzle, RoomReply,
-    RoomView, SEATS, nickname,
+    Difficulty, GENERATOR_VERSION, Game, Move, NAME_LENGTH, Ping, Pinged, Puzzle, RaceView,
+    RoomReply, RoomView, SEATS, nickname,
 };
 use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
 use leptos::web_sys::js_sys::{Date, Reflect};
 
 use crate::app::random_seed;
+use crate::clock;
 use crate::deal::{LEVELS, catacombs, name, room_request, room_world_request};
 use crate::map;
 use crate::net;
 use crate::store;
-use crate::sync::{Sync, pace};
+use crate::sync::{RESULT, Sync, pace, pace_for_start};
 use crate::table::{Play, PlayTable, Shared};
 
 /// How often, in milliseconds, to look at whether a read is due.
@@ -35,6 +36,8 @@ enum Stage {
     Joining(Vec<String>),
     Full,
     Gone,
+    /// Seated in a race that names no board until the other seat is taken.
+    Waiting,
     /// Seated, and the board is being built.
     Dealing,
     Playing,
@@ -47,11 +50,14 @@ struct Seat {
     number: usize,
 }
 
-/// The request for the board a room plays on.
-fn request_for(view: &RoomView) -> String {
+/// The request for the board a room plays on, once it names one.
+fn request_for(view: &RoomView) -> Option<String> {
     match &view.world {
-        Some(id) => room_world_request(id),
-        None => room_request(view.generator_version, view.difficulty, view.seed),
+        Some(id) => Some(room_world_request(id)),
+        None => {
+            let seed = view.seed?;
+            Some(room_request(view.generator_version, view.difficulty, seed))
+        }
     }
 }
 
@@ -81,6 +87,13 @@ struct Friends {
     game: RwSignal<Option<Game>>,
     names: RwSignal<Vec<String>>,
     pings: RwSignal<Vec<Pinged>>,
+    /// The race, if the room is one. How long is left to the start is not
+    /// kept here.
+    race: RwSignal<Option<RaceView>>,
+    /// When the race starts, by this page's clock.
+    starts_at: StoredValue<f64>,
+    /// The whole seconds left to the start, while counting down.
+    count: RwSignal<Option<u32>>,
     /// The world board the room plays on, if it is one.
     world: StoredValue<Option<String>>,
     /// Requests that have failed in a row.
@@ -119,20 +132,55 @@ impl Friends {
 
     /// Reads the room if it is time to.
     fn look(self, hidden: bool) {
+        self.tick();
         let stage = self.stage.get_untracked();
+        // A finished race may yet be rematched, so it is still read, slower.
+        let mut finished = false;
         let watching = match stage {
-            Stage::Looking | Stage::Joining(_) => true,
-            // The room ends when its board is solved.
-            Stage::Playing => self
-                .sync
-                .with_value(|sync| sync.as_ref().is_some_and(|s| !s.over() && !s.busy())),
+            Stage::Looking | Stage::Joining(_) | Stage::Waiting => true,
+            // A shared room ends when its board is solved.
+            Stage::Playing => self.sync.with_value(|sync| {
+                sync.as_ref().is_some_and(|sync| {
+                    let raced = sync.race().is_some();
+                    finished = raced && sync.over();
+                    !sync.busy() && (raced || !sync.over())
+                })
+            }),
             Stage::Opening | Stage::Full | Stage::Gone | Stage::Dealing => false,
         };
-        let due =
-            Date::now() - self.read_at.get_value() >= pace(hidden, self.failures.get_untracked());
+        let failures = self.failures.get_untracked();
+        let wait = if finished {
+            pace_for_start(hidden, failures).max(RESULT)
+        } else if stage == Stage::Waiting {
+            pace_for_start(hidden, failures)
+        } else {
+            pace(hidden, failures)
+        };
+        let due = Date::now() - self.read_at.get_value() >= wait;
         if watching && due && !self.reading.get_value() && !self.waiting.get_value() {
             self.read();
         }
+    }
+
+    /// Shows how long is left to a race's start, and the board once it is time.
+    fn tick(self) {
+        if self.count.get_untracked().is_none() {
+            return;
+        }
+        let left = self.starts_at.get_value() - Date::now();
+        let count = (left > 0.0).then(|| (left / 1000.0).ceil() as u32);
+        if self.count.get_untracked() != count {
+            self.count.set(count);
+        }
+    }
+
+    /// Takes up what a view says of the start.
+    fn time(self, view: &RoomView) {
+        let left = view.race.as_ref().and_then(|race| race.starts_in_ms);
+        let left = left.unwrap_or(0);
+        self.starts_at.set_value(Date::now() + left as f64);
+        let count = (left > 0).then(|| left.div_ceil(1000) as u32);
+        self.count.set(count);
     }
 
     fn read(self) {
@@ -176,7 +224,9 @@ impl Friends {
     fn found(self, id: String, token: Option<String>, reply: RoomReply) {
         let stage = self.stage.get_untracked();
         if stage == Stage::Playing {
-            if let Some(view) = reply.room {
+            if let Some(view) = reply.room
+                && !self.dealt_again(&view)
+            {
                 self.sync.update_value(|sync| {
                     if let Some(sync) = sync {
                         sync.heard(&view);
@@ -189,6 +239,10 @@ impl Friends {
         let (Some(view), false) = (reply.room, self.waiting.get_value()) else {
             return;
         };
+        // Still alone in a race.
+        if stage == Stage::Waiting && view.seed.is_none() {
+            return;
+        }
         match (reply.seat, token) {
             (Some(number), Some(token)) => self.enter(Seat { id, token, number }, view),
             _ if view.names.len() < SEATS => self.stage.set(Stage::Joining(view.names)),
@@ -204,16 +258,46 @@ impl Friends {
         self.id.set_value(Some(seat.id.clone()));
         self.seat.set_value(Some(seat));
         self.names.set(view.names.clone());
-        self.stage.set(Stage::Dealing);
+        self.begin(view);
+    }
+
+    /// Asks for the board a view names, or waits for it to name one.
+    fn begin(self, view: RoomView) {
+        self.race.set(untimed(view.race.as_ref()));
         if view.generator_version > GENERATOR_VERSION {
+            self.stage.set(Stage::Dealing);
             self.notice
                 .set("This room needs a newer page. Reload.".to_string());
             return;
         }
-        let request = request_for(&view);
+        let Some(request) = request_for(&view) else {
+            self.stage.set(Stage::Waiting);
+            return;
+        };
+        self.stage.set(Stage::Dealing);
+        self.time(&view);
         self.world.set_value(view.world.clone());
         self.entered.set_value(Some(view));
         self.deal.run(request);
+    }
+
+    /// Whether a view is of a rematch's board, which is then dealt in place of
+    /// the one on the table.
+    fn dealt_again(self, view: &RoomView) -> bool {
+        let now = self
+            .race
+            .with_untracked(|race| race.as_ref().map(|race| race.round));
+        let next = view.race.as_ref().map(|race| race.round);
+        if next <= now {
+            return false;
+        }
+        self.sync.set_value(None);
+        self.board.set(None);
+        self.game.set(None);
+        self.names.set(view.names.clone());
+        self.notice.set(String::new());
+        self.begin(view.clone());
+        true
     }
 
     /// The board has been built.
@@ -221,7 +305,7 @@ impl Friends {
         let wanted = self
             .entered
             .get_value()
-            .filter(|view| request_for(view) == request);
+            .filter(|view| request_for(view).as_deref() == Some(request));
         let Some(view) = wanted else {
             return;
         };
@@ -242,9 +326,10 @@ impl Friends {
 
     /// Brings the page up to date with what is known of the room.
     fn publish(self) {
-        let Some((game, names, pings)) = self.sync.with_value(|sync| {
+        let Some((game, names, pings, race)) = self.sync.with_value(|sync| {
             let sync = sync.as_ref()?;
-            Some((sync.shown(), sync.names().to_vec(), sync.pings().to_vec()))
+            let (names, pings) = (sync.names().to_vec(), sync.pings().to_vec());
+            Some((sync.shown(), names, pings, untimed(sync.race())))
         }) else {
             return;
         };
@@ -256,6 +341,9 @@ impl Friends {
         }
         if self.pings.with_untracked(|now| *now != pings) {
             self.pings.set(pings);
+        }
+        if self.race.with_untracked(|now| *now != race) {
+            self.race.set(race);
         }
     }
 
@@ -279,12 +367,17 @@ impl Friends {
             "{}?action=update&id={}&version={version}&move={kind}&domino={domino}{at}",
             self.api, seat.id
         );
+        let round = self.round();
         leptos::task::spawn_local(async move {
             let answer = net::ask("POST", &url, Some(&seat.token)).await;
             if self.left() {
                 return;
             }
             self.reached(&answer);
+            // A rematch has replaced the board this move was made on.
+            if self.round() != round {
+                return;
+            }
             let gone = matches!(answer, Some((404, _)));
             self.sync.update_value(|sync| {
                 let Some(sync) = sync else {
@@ -311,6 +404,50 @@ impl Friends {
                 self.stage.set(Stage::Gone);
             } else {
                 self.send();
+            }
+        });
+    }
+
+    /// Which of a race's boards is on the table.
+    fn round(self) -> Option<u32> {
+        self.race
+            .with_untracked(|race| race.as_ref().map(|race| race.round))
+    }
+
+    /// Asks for another board, now that this race is won.
+    fn rematch(self) {
+        let (Some(seat), Some(round)) = (self.seat.get_value(), self.round()) else {
+            return;
+        };
+        if self.waiting.get_value() {
+            return;
+        }
+        self.waiting.set_value(true);
+        self.notice.set(String::new());
+        let url = format!("{}?action=rematch&id={}&round={round}", self.api, seat.id);
+        leptos::task::spawn_local(async move {
+            let answer = net::ask("POST", &url, Some(&seat.token)).await;
+            if self.left() {
+                return;
+            }
+            self.waiting.set_value(false);
+            self.reached(&answer);
+            match answer {
+                // A 409 means the other player pressed first, and carries the
+                // new board just the same.
+                Some((
+                    200 | 409,
+                    RoomReply {
+                        room: Some(view), ..
+                    },
+                )) => {
+                    // A read may have brought it already.
+                    self.dealt_again(&view);
+                }
+                Some((404, _)) => self.stage.set(Stage::Gone),
+                _ => self
+                    .notice
+                    .set("The rematch did not start. Try again.".to_string()),
             }
         });
     }
@@ -415,9 +552,10 @@ impl Friends {
         });
     }
 
-    /// `board` is a size, for a random board, or a world board's ID.
-    fn open(self, nick: &str, board: &str) {
-        let action = match LEVELS.into_iter().find(|&level| name(level) == board) {
+    /// `board` is a size, for a random board, or a world board's ID. A race
+    /// is on a random board.
+    fn open(self, nick: &str, board: &str, race: bool) {
+        let mut action = match LEVELS.into_iter().find(|&level| name(level) == board) {
             Some(level) => format!(
                 "action=create&seed={}&difficulty={}&generator_version={GENERATOR_VERSION}",
                 random_seed(),
@@ -425,6 +563,9 @@ impl Friends {
             ),
             None => format!("action=create&board={board}"),
         };
+        if race {
+            action.push_str("&mode=race");
+        }
         self.press(nick, action);
     }
 
@@ -432,6 +573,68 @@ impl Friends {
         if let Some(id) = self.id.get_value() {
             self.press(nick, format!("action=join&id={id}"));
         }
+    }
+}
+
+/// A race as it is kept: without the time to its start, which differs with
+/// every read.
+fn untimed(race: Option<&RaceView>) -> Option<RaceView> {
+    race.map(|race| RaceView {
+        starts_in_ms: None,
+        ..race.clone()
+    })
+}
+
+/// How far the other racer has got, who won, and the tap for another go.
+#[component]
+fn Scoreboard(friends: Friends) -> impl IntoView {
+    let mine = move || friends.seat.get_value().map(|seat| seat.number);
+    let other = move || {
+        let seat = mine().map_or(1, |seat| (seat + 1) % SEATS);
+        let name = friends.names.with(|names| names.get(seat).cloned());
+        name.unwrap_or_else(|| "Your friend".to_string())
+    };
+    let regions = move || {
+        friends.board.with(|board| {
+            board
+                .as_ref()
+                .map_or(0, |board| board.board.regions().len())
+        })
+    };
+    let progress = move || {
+        let race = friends.race.get()?;
+        let of = regions();
+        (of > 0).then(|| format!("{}: {} of {of} regions", other(), race.their_met))
+    };
+    let winner = Memo::new(move |_| friends.race.with(|race| race.as_ref()?.winner));
+    let result = move || {
+        let won = winner.get()?;
+        let who = if Some(won.seat) == mine() {
+            "You".to_string()
+        } else {
+            other()
+        };
+        Some(format!("{who} won in {}.", clock::text(won.ms as f64)))
+    };
+    view! {
+        <p class="readout rival">{progress}</p>
+        <p class="message result-line" class:solved=move || winner.get().is_some() role="status">
+            {result}
+        </p>
+        {move || {
+            winner
+                .get()
+                .is_some()
+                .then(|| {
+                    view! {
+                        <div class="again">
+                            <button type="button" class="rematch" on:click=move |_| friends.rematch()>
+                                "Rematch"
+                            </button>
+                        </div>
+                    }
+                })
+        }}
     }
 }
 
@@ -525,6 +728,9 @@ pub fn Lobby(
         game: RwSignal::new(None),
         names: RwSignal::new(Vec::new()),
         pings: RwSignal::new(Vec::new()),
+        race: RwSignal::new(None),
+        starts_at: StoredValue::new(0.0),
+        count: RwSignal::new(None),
         world: StoredValue::new(None),
         failures: RwSignal::new(0),
         notice: RwSignal::new(String::new()),
@@ -557,9 +763,22 @@ pub fn Lobby(
 
     let nick = RwSignal::new(store::name());
     let chosen = RwSignal::new(name(Difficulty::Easy).to_string());
+    let racing = RwSignal::new(false);
     let open = move |event: SubmitEvent| {
         event.prevent_default();
-        friends.open(&nick.get_untracked(), &chosen.get_untracked());
+        friends.open(
+            &nick.get_untracked(),
+            &chosen.get_untracked(),
+            racing.get_untracked(),
+        );
+    };
+    let kind = move |value: String| {
+        racing.set(value == "race");
+        // A race is on a random board, so a world board cannot stay chosen.
+        let random = LEVELS.map(name);
+        if racing.get_untracked() && !random.contains(&chosen.get_untracked().as_str()) {
+            chosen.set(name(Difficulty::Easy).to_string());
+        }
     };
     let join = move |event: SubmitEvent| {
         event.prevent_default();
@@ -577,11 +796,23 @@ pub fn Lobby(
             <div class="panel">
                 <h2>"With a friend"</h2>
                 <p>
-                    "Open a room, send the link, and solve one board together. "
-                    "You each get half the bones."
+                    "Open a room and send the link. Solve one board together, with half "
+                    "the bones each, or race to solve the same board."
                 </p>
                 <form on:submit=open novalidate>
                     <Nickname text=nick/>
+                    <label for="room-kind">"How"</label>
+                    <select
+                        id="room-kind"
+                        on:change=move |event| kind(event_target_value(&event))
+                    >
+                        <option value="coop" selected=!racing.get_untracked()>
+                            "Solve together"
+                        </option>
+                        <option value="race" selected=racing.get_untracked()>
+                            "Race"
+                        </option>
+                    </select>
                     <label for="room-size">"Board"</label>
                     <select
                         id="room-size"
@@ -601,7 +832,9 @@ pub fn Lobby(
                                     }
                                 })}
                         </optgroup>
-                        {world_options(&chosen.get_untracked())}
+                        {move || {
+                            (!racing.get()).then(|| world_options(&chosen.get_untracked()))
+                        }}
                     </select>
                     <button type="submit" class="open-room">"Open a room"</button>
                 </form>
@@ -634,7 +867,7 @@ pub fn Lobby(
             </div>
         }
         .into_any(),
-        Stage::Dealing | Stage::Playing => {
+        Stage::Waiting | Stage::Dealing | Stage::Playing => {
             let seat = friends.seat.get_value();
             let link = seat.as_ref().map(|seat| net::link_to(&seat.id));
             let mine = seat.map(|seat| seat.number);
@@ -665,11 +898,30 @@ pub fn Lobby(
             .into_any()
         }
     };
-    // Built once: the room's changes reach it through `game`.
+    let counting = Memo::new(move |_| friends.count.get().is_some());
+    let waiting = move || {
+        if friends.stage.get() == Stage::Waiting {
+            return Some("The race starts when your friend joins.".to_string());
+        }
+        let count = friends.count.get()?;
+        Some(format!("Starting in {count}"))
+    };
+    let raced = Memo::new(move |_| friends.race.with(Option::is_some));
+    let won = Signal::derive(move || {
+        friends
+            .race
+            .with(|race| race.as_ref().is_some_and(|race| race.winner.is_some()))
+    });
+    // Built once for each board: the room's changes reach it through `game`.
     let table = move || {
+        // A race's board is not shown before the start.
+        if counting.get() {
+            return None;
+        }
         let puzzle = friends.board.get()?;
         let game = friends.game.get_untracked()?;
         let board = board_name(friends.world.get_value().as_deref(), puzzle.seed);
+        let race = raced.get_untracked().then_some(won);
         let shared = Shared {
             game: friends.game,
             seat: friends.seat.get_value()?.number,
@@ -677,10 +929,12 @@ pub fn Lobby(
             pings: friends.pings,
             on_move: Callback::new(move |mv| friends.moved(mv)),
             on_ping: Callback::new(move |ping| friends.ping(ping)),
+            race,
         };
         let play = Play::Shared(game);
         Some(view! {
             <p class="readout seed">{board}</p>
+            {race.map(|_| view! { <Scoreboard friends/> })}
             <PlayTable puzzle play started=false elapsed_ms=0 shared/>
         })
     };
@@ -697,6 +951,7 @@ pub fn Lobby(
                 }}
             </p>
             <p class="notice" role="alert">{move || friends.notice.get()}</p>
+            <p class="countdown" role="status">{waiting}</p>
             {table}
         </section>
     }
