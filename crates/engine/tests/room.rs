@@ -1,8 +1,8 @@
 //! A shared game: seats, versions, and moves.
 
 use engine::{
-    Cell, Difficulty, GENERATOR_VERSION, JsonError, Move, MoveError, Puzzle, Room, RoomError,
-    SEATS, generate, nickname,
+    Cell, Difficulty, GENERATOR_VERSION, JsonError, Move, MoveError, Ping, Pinged, Puzzle, Room,
+    RoomError, SEATS, World, generate, nickname, owner,
 };
 
 fn puzzle() -> Puzzle {
@@ -48,6 +48,28 @@ fn room() -> Room {
     Room::new(puzzle(), "ann".into(), "Ann").unwrap()
 }
 
+/// A room with both seats taken, at version 2.
+fn pair() -> Room {
+    let mut room = room();
+    room.join("bob".into(), "Bo").unwrap();
+    room
+}
+
+fn domino_of(mv: Move) -> usize {
+    match mv {
+        Move::Place { domino, .. } | Move::Remove { domino } | Move::Rotate { domino } => domino,
+    }
+}
+
+/// Makes each move as the player whose domino it is.
+fn play(room: &mut Room, moves: &[Move]) {
+    for &mv in moves {
+        let token = ["ann", "bob"][owner(domino_of(mv))];
+        let version = room.version();
+        room.apply(token, version, mv).unwrap();
+    }
+}
+
 #[test]
 fn a_new_room_seats_its_creator_at_version_one() {
     let room = room();
@@ -69,10 +91,9 @@ fn joining_takes_the_next_seat_until_the_room_is_full() {
 
 #[test]
 fn a_move_goes_through_the_game_and_raises_the_version() {
-    let mut room = room();
-    let first = solving_moves(&puzzle())[0];
-    room.apply("ann", 1, first).unwrap();
-    assert_eq!(room.version(), 2);
+    let mut room = pair();
+    play(&mut room, &solving_moves(&puzzle())[..1]);
+    assert_eq!(room.version(), 3);
 }
 
 #[test]
@@ -119,48 +140,121 @@ fn an_illegal_move_is_refused_and_changes_nothing() {
 
 #[test]
 fn a_domino_cannot_be_put_on_another() {
-    let mut room = room();
+    let mut room = pair();
     let moves = solving_moves(&puzzle());
-    let mut version = 1;
-    let mut taken = None;
-    for &mv in &moves {
-        room.apply("ann", version, mv).unwrap();
-        version += 1;
-        if let Move::Place { domino, at } = mv {
-            taken = Some((domino, at));
-            break;
-        }
-    }
-    let (placed, at) = taken.unwrap();
-    let other = (placed + 1) % puzzle().dominoes.len();
+    let first = moves
+        .iter()
+        .position(|mv| matches!(mv, Move::Place { .. }))
+        .unwrap();
+    play(&mut room, &moves[..=first]);
+    let Move::Place { domino, at } = moves[first] else {
+        unreachable!();
+    };
+    // Another of the same player's, so that only the cell is in the way.
+    let other = (domino + 2) % puzzle().dominoes.len();
+    let token = ["ann", "bob"][owner(other)];
+    let version = room.version();
     assert_eq!(
-        room.apply("ann", version, Move::Place { domino: other, at }),
+        room.apply(token, version, Move::Place { domino: other, at }),
         Err(RoomError::Move(MoveError::Overlap(at)))
     );
 }
 
 #[test]
-fn a_solved_room_takes_no_more_moves() {
-    let mut room = room();
-    for mv in solving_moves(&puzzle()) {
-        let version = room.version();
-        room.apply("ann", version, mv).unwrap();
-    }
+fn a_solved_room_takes_no_more_moves_or_pings() {
+    let mut room = pair();
+    play(&mut room, &solving_moves(&puzzle()));
     assert!(room.game().is_solved());
     assert_eq!(
         room.apply("ann", room.version(), Move::Remove { domino: 0 }),
         Err(RoomError::Move(MoveError::Solved))
     );
+    assert_eq!(
+        room.ping("ann", Ping::Nice),
+        Err(RoomError::Move(MoveError::Solved))
+    );
+}
+
+#[test]
+fn the_tray_is_split_in_two() {
+    assert_eq!([0, 1, 2, 3].map(owner), [0, 1, 0, 1]);
+}
+
+#[test]
+fn a_move_on_a_partners_domino_is_refused() {
+    let mut room = pair();
+    let before = room.clone();
+    for (token, domino) in [("ann", 1), ("bob", 0)] {
+        for mv in [Move::Rotate { domino }, Move::Remove { domino }] {
+            assert_eq!(room.apply(token, 2, mv), Err(RoomError::NotYours));
+            // Whose it is does not depend on the version.
+            assert_eq!(room.apply(token, 1, mv), Err(RoomError::NotYours));
+        }
+    }
+    assert_eq!(room, before);
+
+    // Nor once it is on the board.
+    let moves = solving_moves(&puzzle());
+    play(&mut room, &moves);
+    let mut room = pair();
+    let first = moves
+        .iter()
+        .position(|mv| matches!(mv, Move::Place { .. }))
+        .unwrap();
+    play(&mut room, &moves[..=first]);
+    let domino = domino_of(moves[first]);
+    let partner = ["bob", "ann"][owner(domino)];
+    let version = room.version();
+    assert_eq!(
+        room.apply(partner, version, Move::Remove { domino }),
+        Err(RoomError::NotYours)
+    );
+}
+
+#[test]
+fn a_ping_is_kept_for_each_seat_and_raises_the_version() {
+    let mut room = pair();
+    let cell = puzzle().board.regions()[0].cells[0];
+    room.ping("ann", Ping::Look(cell)).unwrap();
+    room.ping("bob", Ping::YourTurn).unwrap();
+    room.ping("ann", Ping::Need(cell)).unwrap();
+    assert_eq!(room.version(), 5);
+    let pinged = |seat, number, ping| Pinged { seat, number, ping };
+    assert_eq!(
+        room.view().pings,
+        [pinged(1, 4, Ping::YourTurn), pinged(0, 5, Ping::Need(cell))]
+    );
+    assert_eq!(Room::from_json(&room.to_json()), Ok(room));
+}
+
+#[test]
+fn a_ping_from_a_stranger_or_off_the_board_is_refused() {
+    let mut room = pair();
+    let before = room.clone();
+    assert_eq!(room.ping("eve", Ping::Nice), Err(RoomError::NotSeated));
+    assert_eq!(
+        room.ping("ann", Ping::Look(Cell { row: 55, col: 55 })),
+        Err(RoomError::Move(MoveError::OffBoard))
+    );
+    assert_eq!(room, before);
+}
+
+#[test]
+fn a_room_on_a_world_board_is_fogged_and_named() {
+    let world = World::from_json(include_str!("../../../content/catacombs.json")).unwrap();
+    let built = world.boards[0].build().unwrap();
+    let room = Room::in_world("catacombs-1", &built, "ann".into(), "Ann").unwrap();
+    assert!((0..built.puzzle.board.regions().len()).any(|r| !room.game().is_revealed(r)));
+    let view = room.view();
+    assert_eq!(view.world.as_deref(), Some("catacombs-1"));
+    assert_eq!(&view.game(&built.puzzle).unwrap(), room.game());
+    assert_eq!(Room::from_json(&room.to_json()), Ok(room));
 }
 
 #[test]
 fn a_stored_room_reads_back_the_same() {
-    let mut room = room();
-    room.join("bob".into(), "Bo").unwrap();
-    for mv in solving_moves(&puzzle()).into_iter().take(3) {
-        let version = room.version();
-        room.apply("bob", version, mv).unwrap();
-    }
+    let mut room = pair();
+    play(&mut room, &solving_moves(&puzzle())[..3]);
     assert_eq!(Room::from_json(&room.to_json()), Ok(room));
 }
 
@@ -170,7 +264,7 @@ fn damaged_room_text_is_an_error() {
     for bad in ["", "[]", "{}", &text[..text.len() / 2]] {
         assert!(Room::from_json(bad).is_err(), "{bad}");
     }
-    let newer = text.replacen("\"version\":2", "\"version\":9", 1);
+    let newer = text.replacen("\"version\":3", "\"version\":9", 1);
     assert_eq!(Room::from_json(&newer), Err(JsonError::Version(9)));
     let crowded = text.replace("[\"ann\"]", "[\"ann\",\"bob\",\"cat\"]");
     assert!(Room::from_json(&crowded).is_err());
@@ -178,17 +272,14 @@ fn damaged_room_text_is_an_error() {
 
 #[test]
 fn a_view_rebuilds_the_game_without_naming_the_seats() {
-    let mut room = room();
-    for mv in solving_moves(&puzzle()).into_iter().take(3) {
-        let version = room.version();
-        room.apply("ann", version, mv).unwrap();
-    }
+    let mut room = pair();
+    play(&mut room, &solving_moves(&puzzle())[..3]);
     let view = room.view();
     assert_eq!(view.version, room.version());
-    assert_eq!(view.names, ["Ann"]);
+    assert_eq!(view.names, ["Ann", "Bo"]);
     assert_eq!(view.seed, 7);
     let text = serde_json::to_string(&view).unwrap();
-    assert!(!text.contains("ann"), "{text}");
+    assert!(!text.contains("ann") && !text.contains("bob"), "{text}");
     assert!(!text.contains("solution"), "{text}");
     let read: engine::RoomView = serde_json::from_str(&text).unwrap();
     assert_eq!(&read.game(&puzzle()).unwrap(), room.game());

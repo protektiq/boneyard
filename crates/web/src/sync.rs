@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 
-use engine::{Game, JsonError, Move, Puzzle, RoomView};
+use engine::{Game, JsonError, Move, Pinged, Puzzle, RoomView};
 
 /// How often, in milliseconds, the room is read while the tab can be seen.
 const PLAYING: f64 = 1_000.0;
@@ -36,6 +36,7 @@ pub struct Sync {
     puzzle: Puzzle,
     version: u64,
     names: Vec<String>,
+    pings: Vec<Pinged>,
     game: Game,
     /// Oldest first. The front one may be on its way.
     queue: VecDeque<Move>,
@@ -51,6 +52,7 @@ impl Sync {
             puzzle,
             version: view.version,
             names: view.names.clone(),
+            pings: view.pings.clone(),
             game,
             queue: VecDeque::new(),
             sending: false,
@@ -65,6 +67,11 @@ impl Sync {
 
     pub fn names(&self) -> &[String] {
         &self.names
+    }
+
+    /// Each seat's latest ping, as last heard.
+    pub fn pings(&self) -> &[Pinged] {
+        &self.pings
     }
 
     /// Whether the room itself says the board is solved, which ends it.
@@ -149,6 +156,7 @@ impl Sync {
         self.game = game;
         self.version = view.version;
         self.names = view.names.clone();
+        self.pings = view.pings.clone();
     }
 }
 
@@ -219,11 +227,21 @@ mod tests {
     fn an_old_answer_changes_nothing() {
         let (mut room, mut sync) = seated();
         let old = room.view();
-        room.apply("bo", 2, TURN).expect("taken");
+        room.apply("bo", 2, Move::Rotate { domino: 1 })
+            .expect("taken");
         sync.heard(&room.view());
         sync.heard(&old);
         assert_eq!(sync.version(), 3);
         assert_eq!(&sync.shown(), room.game());
+    }
+
+    #[test]
+    fn a_ping_is_heard() {
+        let (mut room, mut sync) = seated();
+        room.ping("bo", engine::Ping::Nice).expect("sent");
+        sync.heard(&room.view());
+        assert_eq!(sync.pings(), room.view().pings);
+        assert_eq!(sync.version(), 3);
     }
 
     #[test]

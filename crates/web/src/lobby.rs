@@ -4,15 +4,16 @@
 use std::time::Duration;
 
 use engine::{
-    Difficulty, GENERATOR_VERSION, Game, Move, NAME_LENGTH, Puzzle, RoomReply, RoomView, SEATS,
-    nickname,
+    Difficulty, GENERATOR_VERSION, Game, Move, NAME_LENGTH, Ping, Pinged, Puzzle, RoomReply,
+    RoomView, SEATS, nickname,
 };
 use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
 use leptos::web_sys::js_sys::{Date, Reflect};
 
 use crate::app::random_seed;
-use crate::deal::{LEVELS, name, room_request};
+use crate::deal::{LEVELS, catacombs, name, room_request, room_world_request};
+use crate::map;
 use crate::net;
 use crate::store;
 use crate::sync::{Sync, pace};
@@ -46,6 +47,25 @@ struct Seat {
     number: usize,
 }
 
+/// The request for the board a room plays on.
+fn request_for(view: &RoomView) -> String {
+    match &view.world {
+        Some(id) => room_world_request(id),
+        None => room_request(view.generator_version, view.difficulty, view.seed),
+    }
+}
+
+/// Which board this is, in words.
+fn board_name(world: Option<&str>, seed: u64) -> String {
+    match world {
+        Some(id) => {
+            let world = catacombs();
+            format!("{}: {}", world.name, map::title(&world, id))
+        }
+        None => format!("seed {seed}"),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Friends {
     api: &'static str,
@@ -60,6 +80,9 @@ struct Friends {
     /// The shared game as it should show.
     game: RwSignal<Option<Game>>,
     names: RwSignal<Vec<String>>,
+    pings: RwSignal<Vec<Pinged>>,
+    /// The world board the room plays on, if it is one.
+    world: StoredValue<Option<String>>,
     /// Requests that have failed in a row.
     failures: RwSignal<u32>,
     /// Why the last press did not work.
@@ -187,16 +210,18 @@ impl Friends {
                 .set("This room needs a newer page. Reload.".to_string());
             return;
         }
-        let request = room_request(view.generator_version, view.difficulty, view.seed);
+        let request = request_for(&view);
+        self.world.set_value(view.world.clone());
         self.entered.set_value(Some(view));
         self.deal.run(request);
     }
 
     /// The board has been built.
     fn dealt(self, request: &str, puzzle: &Puzzle) {
-        let wanted = self.entered.get_value().filter(|view| {
-            room_request(view.generator_version, view.difficulty, view.seed) == request
-        });
+        let wanted = self
+            .entered
+            .get_value()
+            .filter(|view| request_for(view) == request);
         let Some(view) = wanted else {
             return;
         };
@@ -204,6 +229,7 @@ impl Friends {
         match Sync::new(puzzle.clone(), &view) {
             Ok(sync) => {
                 self.game.set(Some(sync.shown()));
+                self.pings.set(sync.pings().to_vec());
                 self.sync.set_value(Some(sync));
                 self.board.set(Some(puzzle.clone()));
                 // Whatever happened while it was being built is read next.
@@ -216,9 +242,9 @@ impl Friends {
 
     /// Brings the page up to date with what is known of the room.
     fn publish(self) {
-        let Some((game, names)) = self.sync.with_value(|sync| {
+        let Some((game, names, pings)) = self.sync.with_value(|sync| {
             let sync = sync.as_ref()?;
-            Some((sync.shown(), sync.names().to_vec()))
+            Some((sync.shown(), sync.names().to_vec(), sync.pings().to_vec()))
         }) else {
             return;
         };
@@ -227,6 +253,9 @@ impl Friends {
         }
         if self.names.with_untracked(|now| *now != names) {
             self.names.set(names);
+        }
+        if self.pings.with_untracked(|now| *now != pings) {
+            self.pings.set(pings);
         }
     }
 
@@ -295,6 +324,54 @@ impl Friends {
         self.send();
     }
 
+    fn ping(self, ping: Ping) {
+        let Some(seat) = self.seat.get_value() else {
+            return;
+        };
+        let kind = match ping {
+            Ping::Look(_) => "look",
+            Ping::Need(_) => "cell",
+            Ping::YourTurn => "turn",
+            Ping::Nice => "nice",
+        };
+        let at = ping
+            .cell()
+            .map(|at| format!("&row={}&col={}", at.row, at.col));
+        let url = format!(
+            "{}?action=ping&id={}&ping={kind}{}",
+            self.api,
+            seat.id,
+            at.unwrap_or_default()
+        );
+        self.notice.set(String::new());
+        leptos::task::spawn_local(async move {
+            let answer = net::ask("POST", &url, Some(&seat.token)).await;
+            if self.left() {
+                return;
+            }
+            self.reached(&answer);
+            match answer {
+                Some((
+                    200,
+                    RoomReply {
+                        room: Some(view), ..
+                    },
+                )) => {
+                    self.sync.update_value(|sync| {
+                        if let Some(sync) = sync {
+                            sync.heard(&view);
+                        }
+                    });
+                    self.publish();
+                }
+                // Not sent again: a late ping would only confuse.
+                _ => self
+                    .notice
+                    .set("That ping did not get through.".to_string()),
+            }
+        });
+    }
+
     /// Asks to open a room, or to take the free seat in one.
     fn press(self, nick: &str, action: String) {
         if self.waiting.get_value() {
@@ -338,12 +415,16 @@ impl Friends {
         });
     }
 
-    fn open(self, nick: &str, level: Difficulty) {
-        let action = format!(
-            "action=create&seed={}&difficulty={}&generator_version={GENERATOR_VERSION}",
-            random_seed(),
-            name(level).to_lowercase()
-        );
+    /// `board` is a size, for a random board, or a world board's ID.
+    fn open(self, nick: &str, board: &str) {
+        let action = match LEVELS.into_iter().find(|&level| name(level) == board) {
+            Some(level) => format!(
+                "action=create&seed={}&difficulty={}&generator_version={GENERATOR_VERSION}",
+                random_seed(),
+                name(level).to_lowercase()
+            ),
+            None => format!("action=create&board={board}"),
+        };
         self.press(nick, action);
     }
 
@@ -352,6 +433,21 @@ impl Friends {
             self.press(nick, format!("action=join&id={id}"));
         }
     }
+}
+
+/// The world's boards, to choose among. A friend may play any of them.
+fn world_options(chosen: &str) -> impl IntoView + use<> {
+    let world = catacombs();
+    let options = world
+        .all()
+        .map(|board| {
+            let id = board.id.clone();
+            let title = map::title(&world, &id);
+            let selected = id == chosen;
+            view! { <option value=id selected=selected>{title}</option> }
+        })
+        .collect_view();
+    view! { <optgroup label=world.name.clone()>{options}</optgroup> }
 }
 
 /// The nickname box that both forms hold.
@@ -428,6 +524,8 @@ pub fn Lobby(
         board: RwSignal::new(None),
         game: RwSignal::new(None),
         names: RwSignal::new(Vec::new()),
+        pings: RwSignal::new(Vec::new()),
+        world: StoredValue::new(None),
         failures: RwSignal::new(0),
         notice: RwSignal::new(String::new()),
         waiting: StoredValue::new(false),
@@ -458,10 +556,10 @@ pub fn Lobby(
     }
 
     let nick = RwSignal::new(store::name());
-    let level = RwSignal::new(Difficulty::Easy);
+    let chosen = RwSignal::new(name(Difficulty::Easy).to_string());
     let open = move |event: SubmitEvent| {
         event.prevent_default();
-        friends.open(&nick.get_untracked(), level.get_untracked());
+        friends.open(&nick.get_untracked(), &chosen.get_untracked());
     };
     let join = move |event: SubmitEvent| {
         event.prevent_default();
@@ -478,26 +576,32 @@ pub fn Lobby(
         Stage::Opening => view! {
             <div class="panel">
                 <h2>"With a friend"</h2>
-                <p>"Open a room, send the link, and solve one board together."</p>
+                <p>
+                    "Open a room, send the link, and solve one board together. "
+                    "You each get half the bones."
+                </p>
                 <form on:submit=open novalidate>
                     <Nickname text=nick/>
                     <label for="room-size">"Board"</label>
                     <select
                         id="room-size"
-                        on:change=move |event| {
-                            let picked = event_target_value(&event);
-                            let found = LEVELS.into_iter().find(|&l| name(l) == picked);
-                            level.set(found.unwrap_or(Difficulty::Easy));
-                        }
+                        on:change=move |event| chosen.set(event_target_value(&event))
                     >
-                        {LEVELS
-                            .map(|option| {
-                                view! {
-                                    <option selected=option == level.get_untracked()>
-                                        {name(option)}
-                                    </option>
-                                }
-                            })}
+                        <optgroup label="Random">
+                            {LEVELS
+                                .map(|level| {
+                                    let value = name(level);
+                                    view! {
+                                        <option
+                                            value=value
+                                            selected=chosen.get_untracked() == value
+                                        >
+                                            {value}
+                                        </option>
+                                    }
+                                })}
+                        </optgroup>
+                        {world_options(&chosen.get_untracked())}
                     </select>
                     <button type="submit" class="open-room">"Open a room"</button>
                 </form>
@@ -565,14 +669,18 @@ pub fn Lobby(
     let table = move || {
         let puzzle = friends.board.get()?;
         let game = friends.game.get_untracked()?;
-        let seed = puzzle.seed;
+        let board = board_name(friends.world.get_value().as_deref(), puzzle.seed);
         let shared = Shared {
             game: friends.game,
+            seat: friends.seat.get_value()?.number,
+            names: friends.names,
+            pings: friends.pings,
             on_move: Callback::new(move |mv| friends.moved(mv)),
+            on_ping: Callback::new(move |ping| friends.ping(ping)),
         };
         let play = Play::Shared(game);
         Some(view! {
-            <p class="readout seed">{format!("seed {seed}")}</p>
+            <p class="readout seed">{board}</p>
             <PlayTable puzzle play started=false elapsed_ms=0 shared/>
         })
     };

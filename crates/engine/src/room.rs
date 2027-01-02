@@ -1,22 +1,59 @@
 //! A game two players share through a server. The room says who is seated,
-//! which moves are taken, and how many changes there have been. Names, tokens,
-//! clocks, and storage are the server's business and are passed in.
+//! whose each domino is, which moves are taken, and how many changes there have
+//! been. Names, tokens, clocks, and storage are the server's business and are
+//! passed in.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::save::{PieceData, PuzzleData, hidden, pieces, read, set_out, write};
-use crate::{Cell, Difficulty, Game, JsonError, MoveError, Puzzle};
+use crate::{Cell, Difficulty, FogBoard, Game, JsonError, MoveError, Puzzle};
 
 /// The version written into every stored room.
-pub const ROOM_VERSION: u32 = 2;
+pub const ROOM_VERSION: u32 = 3;
 
 /// The most players in a room.
 pub const SEATS: usize = 2;
 
 /// The longest nickname, in characters.
 pub const NAME_LENGTH: usize = 20;
+
+/// Which seat may move a domino: the tray is dealt out in turn.
+pub fn owner(domino: usize) -> usize {
+    domino % SEATS
+}
+
+/// Something one player says to the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ping {
+    /// "Look here."
+    Look(Cell),
+    /// "I need this cell."
+    Need(Cell),
+    YourTurn,
+    Nice,
+}
+
+impl Ping {
+    /// The cell it points at, if it points.
+    pub fn cell(self) -> Option<Cell> {
+        match self {
+            Ping::Look(at) | Ping::Need(at) => Some(at),
+            Ping::YourTurn | Ping::Nice => None,
+        }
+    }
+}
+
+/// A seat's latest ping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pinged {
+    pub seat: usize,
+    /// The room's version once it was sent, which tells one from the next.
+    pub number: u64,
+    pub ping: Ping,
+}
 
 /// A nickname as it is kept: trimmed, not empty, not too long, and with no
 /// control characters.
@@ -38,6 +75,15 @@ pub enum Move {
 }
 
 impl Move {
+    /// The domino it moves.
+    pub fn domino(self) -> usize {
+        match self {
+            Move::Place { domino, .. } | Move::Remove { domino } | Move::Rotate { domino } => {
+                domino
+            }
+        }
+    }
+
     /// Makes the move on a game, if the game allows it.
     pub fn make(self, game: &mut Game) -> Result<(), MoveError> {
         match self {
@@ -58,6 +104,10 @@ pub struct Room {
     seats: Vec<String>,
     /// Their nicknames, in the same order.
     names: Vec<String>,
+    /// The world board being played, or none for a random one.
+    world: Option<String>,
+    /// Each seat's latest ping, oldest first.
+    pings: Vec<Pinged>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,6 +117,8 @@ struct RoomData {
     revision: u64,
     seats: Vec<String>,
     names: Vec<String>,
+    world: Option<String>,
+    pings: Vec<Pinged>,
     puzzle: PuzzleData,
     pieces: Vec<PieceData>,
     hidden: Vec<usize>,
@@ -82,7 +134,23 @@ impl Room {
             version: 1,
             names: vec![nickname(name)?],
             seats: vec![token],
+            world: None,
+            pings: Vec::new(),
         })
+    }
+
+    /// [`Room::new`] on a world's board, in its fog. `id` is the board's.
+    pub fn in_world(
+        id: &str,
+        board: &FogBoard,
+        token: String,
+        name: &str,
+    ) -> Result<Room, RoomError> {
+        let mut room = Room::new(board.puzzle.clone(), token, name)?;
+        let (cells, dominoes) = (board.puzzle.board.clone(), board.puzzle.dominoes.clone());
+        room.game = Game::fogged(cells, dominoes, &board.fog);
+        room.world = Some(id.to_string());
+        Ok(room)
     }
 
     pub fn version(&self) -> u64 {
@@ -113,8 +181,13 @@ impl Room {
     /// now. A refused move changes nothing, and neither does one with no
     /// effect, so only a real change raises the version.
     pub fn apply(&mut self, token: &str, version: u64, mv: Move) -> Result<(), RoomError> {
-        if self.seat_of(token).is_none() {
+        let Some(seat) = self.seat_of(token) else {
             return Err(RoomError::NotSeated);
+        };
+        // A domino that does not exist is the game's to refuse.
+        let domino = mv.domino();
+        if domino < self.game.dominoes().len() && owner(domino) != seat {
+            return Err(RoomError::NotYours);
         }
         if version != self.version {
             return Err(RoomError::Stale);
@@ -131,6 +204,31 @@ impl Room {
         Ok(())
     }
 
+    /// Keeps a seated player's ping in place of their last. It is not made
+    /// against a version, and a solved board, which ends the room, takes none.
+    pub fn ping(&mut self, token: &str, ping: Ping) -> Result<(), RoomError> {
+        let Some(seat) = self.seat_of(token) else {
+            return Err(RoomError::NotSeated);
+        };
+        if self.game.is_solved() {
+            return Err(RoomError::Move(MoveError::Solved));
+        }
+        if ping
+            .cell()
+            .is_some_and(|at| !self.game.board().contains(at))
+        {
+            return Err(RoomError::Move(MoveError::OffBoard));
+        }
+        self.version += 1;
+        self.pings.retain(|sent| sent.seat != seat);
+        self.pings.push(Pinged {
+            seat,
+            number: self.version,
+            ping,
+        });
+        Ok(())
+    }
+
     /// What players are told: no tokens and no solution.
     pub fn view(&self) -> RoomView {
         RoomView {
@@ -139,6 +237,8 @@ impl Room {
             difficulty: self.puzzle.difficulty,
             generator_version: self.puzzle.generator_version,
             names: self.names.clone(),
+            world: self.world.clone(),
+            pings: self.pings.clone(),
             pieces: pieces(&self.game),
             hidden: hidden(&self.game),
             solved: self.game.is_solved(),
@@ -151,6 +251,8 @@ impl Room {
             revision: self.version,
             seats: self.seats.clone(),
             names: self.names.clone(),
+            world: self.world.clone(),
+            pings: self.pings.clone(),
             puzzle: PuzzleData::from(&self.puzzle),
             pieces: pieces(&self.game),
             hidden: hidden(&self.game),
@@ -169,12 +271,23 @@ impl Room {
         }
         let puzzle = data.puzzle.puzzle()?;
         let game = set_out(&puzzle.board, &puzzle.dominoes, &data.pieces, &data.hidden)?;
+        let sent = |(at, sent): (usize, &Pinged)| {
+            sent.seat < data.seats.len()
+                && sent.number <= data.revision
+                && sent.ping.cell().is_none_or(|at| puzzle.board.contains(at))
+                && data.pings[..at].iter().all(|other| other.seat != sent.seat)
+        };
+        if !data.pings.iter().enumerate().all(sent) {
+            return Err(JsonError::Damaged("the pings are wrong"));
+        }
         Ok(Room {
             puzzle,
             game,
             version: data.revision,
             seats: data.seats,
             names: data.names,
+            world: data.world,
+            pings: data.pings,
         })
     }
 }
@@ -189,6 +302,12 @@ pub struct RoomView {
     pub generator_version: u32,
     /// The seated players' nicknames, in seat order.
     pub names: Vec<String>,
+    /// The world board being played. Its ID builds it, fog and all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<String>,
+    /// Each seat's latest ping, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pings: Vec<Pinged>,
     pieces: Vec<PieceData>,
     hidden: Vec<usize>,
     pub solved: bool,
@@ -236,6 +355,8 @@ impl RoomReply {
 pub enum RoomError {
     Full,
     NotSeated,
+    /// The domino is the other player's.
+    NotYours,
     /// The move was made against another version of the room.
     Stale,
     /// A nickname that is empty, too long, or not plain text.
@@ -248,6 +369,7 @@ impl fmt::Display for RoomError {
         match self {
             RoomError::Full => write!(f, "the room is full"),
             RoomError::NotSeated => write!(f, "you are not seated in this room"),
+            RoomError::NotYours => write!(f, "that domino is your partner's"),
             RoomError::Stale => write!(f, "the room has changed since you last read it"),
             RoomError::Name => write!(f, "a nickname is 1 to {NAME_LENGTH} characters"),
             RoomError::Move(error) => write!(f, "{error}"),

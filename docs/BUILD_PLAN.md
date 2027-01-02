@@ -273,7 +273,7 @@ Vercel documents WebSockets for Node, Bun, and Python, but not for Rust. With fe
 
 **Done when:** a browser test with two players shows a move on the other screen within two seconds, and a reload rejoins the same seat.
 
-### [ ] 25. Co-op
+### [x] 25. Co-op
 
 **Build:** the tray is split in two, and each player can move only their own dominoes. Add four preset pings: "look here", "I need this cell", "your turn", and "nice". Allow any adventure or random board.
 
@@ -440,3 +440,7 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2027-01-01 | 24 | A shared board has no clock, undo, or reset, and either player may move any domino until chunk 25 splits the tray | The server keeps no time yet, and one player should not take back the other's moves at a stroke |
 | 2027-01-01 | 24 | `examples/room_server.rs` serves the real room service on this machine, and CI runs it for the browser tests | Two players are tested against the server's own code, with no new crate |
 | 2027-01-01 | 24 | The browser test runner allows 90 seconds for each test file | The site tests outgrew the default 20 |
+| 2027-01-01 | 25 | The tray is dealt out in turn: even-numbered dominoes are the first seat's and odd the second's. The engine's `Room` refuses a move on a partner's domino, on the board or in the tray, and the page asks the same engine function whose each is | The generator already shuffles the tray, so the halves are random and the same everywhere |
+| 2027-01-01 | 25 | "Look here" and "I need this cell" name a cell; "your turn" and "nice" do not. The room keeps each seat's latest ping, so `ROOM_VERSION` is 3 | A ping that points has to say where, and keeping only the latest stays small |
+| 2027-01-01 | 25 | A ping is not made against a version, but it raises it. A solved board takes none, and the buttons show only once both seats are taken | The partner's next read sees it; the room ends when solved |
+| 2027-01-01 | 25 | A room can be on any Catacombs board, locked for either player or not, in its fog. The server builds it from its own copy of the world file, and solving it together records no progress and shows no story | "Allow any adventure or random board"; progress and unlocking are one player's |

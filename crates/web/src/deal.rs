@@ -46,9 +46,18 @@ pub fn room_request(version: u32, level: Difficulty, seed: u64) -> String {
     format!("{ROOM}{version} {} {seed}", name(level))
 }
 
+/// Asks for a room's board that is one of the world's.
+pub fn room_world_request(id: &str) -> String {
+    format!("{ROOM}{WORLD}{id}")
+}
+
 /// The board a room's request asks for.
 pub fn room_board(request: &str) -> Option<SavedGame> {
-    let mut parts = request.strip_prefix(ROOM)?.split(' ');
+    let wanted = request.strip_prefix(ROOM)?;
+    if let Some(id) = wanted.strip_prefix(WORLD) {
+        return world_game(id);
+    }
+    let mut parts = wanted.split(' ');
     let version = parts.next()?.parse().ok()?;
     let level = parts.next()?;
     let level = LEVELS.into_iter().find(|&known| name(known) == level)?;
@@ -303,6 +312,17 @@ mod tests {
         ] {
             assert_eq!(answer(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_room_on_a_world_board_is_answered_with_that_board() {
+        let request = room_world_request("catacombs-1");
+        let text = answer(&request).expect("an answer");
+        let (head, json) = text.split_once('\n').expect("two parts");
+        assert_eq!(head, request);
+        assert_eq!(SavedGame::from_json(json).ok(), world_game("catacombs-1"));
+        assert!(matches!(heard(&text), News::Room(..)));
+        assert_eq!(answer("room world nowhere"), None);
     }
 
     #[test]

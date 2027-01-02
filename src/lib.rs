@@ -9,8 +9,8 @@ use std::io::Read;
 use std::time::Duration;
 
 use engine::{
-    Cell, Difficulty, GENERATOR_VERSION, Move, NAME_LENGTH, Puzzle, Room, RoomError, RoomReply,
-    generate, nickname,
+    Cell, Difficulty, GENERATOR_VERSION, Move, NAME_LENGTH, Ping, Puzzle, Room, RoomError,
+    RoomReply, World, generate, nickname,
 };
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use redis::{Client, IntoConnectionInfo, RedisError};
@@ -22,6 +22,9 @@ pub const ROOM_SECONDS: u64 = 24 * 60 * 60;
 pub const CREATES_PER_HOUR: u64 = 20;
 
 const WAIT: Duration = Duration::from_secs(5);
+
+/// The world a room's board may come from.
+const CATACOMBS: &str = include_str!("../content/catacombs.json");
 
 /// Where rooms are kept.
 #[derive(Clone)]
@@ -168,6 +171,7 @@ impl Service {
             ("POST", Some("create")) => self.create(query, request.address).await,
             ("POST", Some("join")) => self.join(query).await,
             ("POST", Some("update")) => self.update(query, request.token).await,
+            ("POST", Some("ping")) => self.ping(query, request.token).await,
             ("POST", _) => Err(refuse(400, "unknown action")),
             _ => Err(refuse(405, "use GET or POST")),
         };
@@ -203,27 +207,17 @@ impl Service {
         Ok(Answer::new(200, reply))
     }
 
+    /// On `board`, a world board's ID, or on a random board from `seed`,
+    /// `difficulty`, and `generator_version`.
     async fn create(&self, query: Query<'_>, address: &str) -> Result<Answer, Refused> {
-        let seed: u64 = query.number("seed")?;
-        let difficulty = match query.get("difficulty") {
-            Some("easy") => Difficulty::Easy,
-            Some("medium") => Difficulty::Medium,
-            Some("hard") => Difficulty::Hard,
-            _ => return Err(refuse(400, "difficulty is easy, medium, or hard")),
-        };
-        let version: u32 = query.number("generator_version")?;
-        if !(1..=GENERATOR_VERSION).contains(&version) {
-            return Err(refuse(400, "unknown generator version"));
-        }
+        let wanted = Wanted::read(query)?;
         let name = query.name()?;
         // Counted before the board is built, which is the costly part.
         if self.store.count_create(address).await? > CREATES_PER_HOUR {
             return Err(refuse(429, "too many new rooms; try again later"));
         }
-        let puzzle: Puzzle =
-            generate(seed, difficulty, version).map_err(|error| refuse(400, error))?;
         let (id, token) = (secret()?, secret()?);
-        let room = Room::new(puzzle, token.clone(), &name).map_err(|error| refuse(400, error))?;
+        let room = wanted.room(token.clone(), &name)?;
         if !self.store.insert(&id, &room.to_json()).await? {
             return Err(refuse(500, "could not make a room; try again"));
         }
@@ -260,6 +254,25 @@ impl Service {
         Err(refuse(409, "the room is busy; try again"))
     }
 
+    async fn ping(&self, query: Query<'_>, token: Option<&str>) -> Result<Answer, Refused> {
+        let id = query.id()?;
+        let ping = query.ping()?;
+        // Not made against a version, so a move in the meantime does not matter.
+        for _ in 0..4 {
+            let (mut room, old) = self.load(id).await?;
+            room.ping(token.unwrap_or_default(), ping)
+                .map_err(|error| refusal(error, &room))?;
+            if self.store.swap(id, &old, &room.to_json()).await? {
+                let reply = RoomReply {
+                    room: Some(room.view()),
+                    ..RoomReply::default()
+                };
+                return Ok(Answer::new(200, reply));
+            }
+        }
+        Err(refuse(409, "the room is busy; try again"))
+    }
+
     async fn update(&self, query: Query<'_>, token: Option<&str>) -> Result<Answer, Refused> {
         let id = query.id()?;
         let version: u64 = query.number("version")?;
@@ -280,12 +293,78 @@ impl Service {
     }
 }
 
+/// The board a new room is asked for.
+enum Wanted {
+    World(Box<World>, String),
+    Random {
+        seed: u64,
+        difficulty: Difficulty,
+        version: u32,
+    },
+}
+
+impl Wanted {
+    /// Checked without building anything.
+    fn read(query: Query<'_>) -> Result<Wanted, Refused> {
+        if let Some(id) = query.get("board") {
+            let world = World::from_json(CATACOMBS).map_err(|error| {
+                eprintln!("world: {error}");
+                refuse(500, "the world cannot be read")
+            })?;
+            if world.board(id).is_none() {
+                return Err(refuse(400, "there is no such board"));
+            }
+            return Ok(Wanted::World(Box::new(world), id.to_string()));
+        }
+        let seed: u64 = query.number("seed")?;
+        let difficulty = match query.get("difficulty") {
+            Some("easy") => Difficulty::Easy,
+            Some("medium") => Difficulty::Medium,
+            Some("hard") => Difficulty::Hard,
+            _ => return Err(refuse(400, "difficulty is easy, medium, or hard")),
+        };
+        let version: u32 = query.number("generator_version")?;
+        if !(1..=GENERATOR_VERSION).contains(&version) {
+            return Err(refuse(400, "unknown generator version"));
+        }
+        Ok(Wanted::Random {
+            seed,
+            difficulty,
+            version,
+        })
+    }
+
+    /// Builds the board, and a room on it.
+    fn room(self, token: String, name: &str) -> Result<Room, Refused> {
+        let room = match self {
+            Wanted::World(world, id) => {
+                let entry = world.board(&id).ok_or_else(|| refuse(400, "no board"))?;
+                let built = entry.build().map_err(|error| {
+                    eprintln!("world board: {error}");
+                    refuse(500, "the board cannot be built")
+                })?;
+                Room::in_world(&id, &built, token, name)
+            }
+            Wanted::Random {
+                seed,
+                difficulty,
+                version,
+            } => {
+                let puzzle: Puzzle =
+                    generate(seed, difficulty, version).map_err(|error| refuse(400, error))?;
+                Room::new(puzzle, token, name)
+            }
+        };
+        room.map_err(|error| refuse(400, error))
+    }
+}
+
 /// A refused change. One made against an old version gets the room as it is
 /// now, which saves the player a read.
 fn refusal(error: RoomError, room: &Room) -> Refused {
     let status = match error {
         RoomError::Full | RoomError::Stale => 409,
-        RoomError::NotSeated => 403,
+        RoomError::NotSeated | RoomError::NotYours => 403,
         RoomError::Name => 400,
         RoomError::Move(_) => 422,
     };
@@ -356,6 +435,23 @@ impl<'a> Query<'a> {
             .ok_or_else(bad)?;
         let text = String::from_utf8(bytes).map_err(|_| bad())?;
         nickname(&text).map_err(|_| bad())
+    }
+
+    /// `look` and `cell` point at `row` and `col`.
+    fn ping(self) -> Result<Ping, Refused> {
+        let cell = || {
+            Ok::<_, Refused>(Cell {
+                row: self.number("row")?,
+                col: self.number("col")?,
+            })
+        };
+        match self.get("ping") {
+            Some("look") => Ok(Ping::Look(cell()?)),
+            Some("cell") => Ok(Ping::Need(cell()?)),
+            Some("turn") => Ok(Ping::YourTurn),
+            Some("nice") => Ok(Ping::Nice),
+            _ => Err(refuse(400, "ping is look, cell, turn, or nice")),
+        }
     }
 
     fn mv(self) -> Result<Move, Refused> {

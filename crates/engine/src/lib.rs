@@ -28,7 +28,8 @@ pub use hint::Hint;
 pub use history::History;
 pub use json::{FORMAT_VERSION, JsonError};
 pub use room::{
-    Move, NAME_LENGTH, ROOM_VERSION, Room, RoomError, RoomReply, RoomView, SEATS, nickname,
+    Move, NAME_LENGTH, Ping, Pinged, ROOM_VERSION, Room, RoomError, RoomReply, RoomView, SEATS,
+    nickname, owner,
 };
 pub use run::{
     BuiltBoard, GAINED_LIFTS, Half, OFFERED, Outcome, POWERS, Power, PowerError, RUN_BOARDS,

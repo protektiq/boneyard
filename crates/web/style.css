@@ -821,6 +821,72 @@ select {
   min-width: 0;
 }
 
+/* A shared board. A partner's domino has a dashed edge, on the board and in
+   their half of the tray. */
+/* Not faded, as a button with nothing to do would be: the pips must stay
+   readable. */
+.bone.theirs[aria-disabled="true"] {
+  cursor: default;
+  opacity: 1;
+}
+
+.bone.theirs .domino rect {
+  stroke-dasharray: 10 7;
+  stroke-width: 6;
+}
+
+.tray h2 ~ h2 {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+
+.pings {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 12px 8px 8px;
+}
+
+/* What the partner said, as a handwritten note. */
+.ping-heard {
+  margin: 0 8px 8px;
+  text-align: center;
+  font: italic 18px var(--serif);
+  overflow-wrap: anywhere;
+}
+
+.ping-heard:empty {
+  margin: 0;
+}
+
+/* The cell it was about: a ring at the cell's edge, clear of the pips. */
+.ping-mark,
+.point {
+  position: absolute;
+  left: calc(var(--cell) * var(--col));
+  top: calc(var(--cell) * var(--row));
+  width: var(--cell);
+  height: var(--cell);
+}
+
+.ping-mark {
+  z-index: 1;
+  border: 4px double var(--magenta);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+/* Over the dominoes and under the rule tags. */
+.point {
+  z-index: 1;
+  min-height: 0;
+  padding: 0;
+  border: 2px dashed var(--ink);
+  background: none;
+  box-shadow: none;
+}
+
 /* A room shared with a friend: a panel like the run's. */
 .lobby form {
   display: flex;

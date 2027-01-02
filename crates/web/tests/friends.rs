@@ -9,6 +9,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
+use engine::{Cell, Difficulty, GENERATOR_VERSION, Puzzle, generate, owner};
 use leptos::wasm_bindgen::closure::Closure;
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::Element;
@@ -16,7 +17,7 @@ use leptos::web_sys::js_sys::{self, Date};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
 mod common;
-use common::{all, call, get, open_room, sleep, storage};
+use common::{all, call, get, number, open_room, rect, sleep, storage};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
@@ -78,6 +79,85 @@ fn lay(document: &JsValue, domino: usize) {
         "keydown",
         &[("key", "ArrowRight")],
     );
+}
+
+fn centre(element: &JsValue) -> (f64, f64) {
+    let rect = rect(element);
+    (
+        number(&rect, "left") + number(&rect, "width") / 2.0,
+        number(&rect, "top") + number(&rect, "height") / 2.0,
+    )
+}
+
+/// Drags a domino so that it covers two cells.
+async fn drag(document: &JsValue, domino: usize, cells: [Cell; 2]) {
+    let selector = format!("button.bone[data-domino='{domino}']");
+    let element = all(document, &selector)[0].clone();
+    let [a, b] = cells.map(|at| {
+        let selector = format!(".cell[data-row='{}'][data-col='{}']", at.row, at.col);
+        centre(&all(document, &selector)[0])
+    });
+    let from = centre(&element);
+    let to = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let window = get(document, "defaultView");
+    let constructor: js_sys::Function = get(&window, "PointerEvent").unchecked_into();
+    for (name, (x, y)) in [
+        ("pointerdown", from),
+        ("pointermove", to),
+        ("pointerup", to),
+    ] {
+        let options = js_sys::Object::new();
+        for (key, value) in [
+            ("bubbles", JsValue::from(true)),
+            ("pointerId", 1.into()),
+            ("button", 0.into()),
+            ("isPrimary", true.into()),
+            ("clientX", x.into()),
+            ("clientY", y.into()),
+        ] {
+            js_sys::Reflect::set(&options, &key.into(), &value).expect("settable");
+        }
+        let args = js_sys::Array::of2(&name.into(), &options);
+        let event = js_sys::Reflect::construct(&constructor, &args).expect("an event");
+        call(&element, "dispatchEvent", &[event]);
+        leptos::task::tick().await;
+        leptos::task::tick().await;
+    }
+}
+
+/// Lays this player's share of the generator's solution, turning each domino in
+/// the tray first.
+async fn lay_share(document: &JsValue, puzzle: &Puzzle, seat: usize) {
+    for placed in &puzzle.solution {
+        let [(a, x), (b, y)] = placed.halves();
+        let domino = (puzzle.dominoes.iter())
+            .position(|d| (d.first(), d.second()) == (x, y) || (d.first(), d.second()) == (y, x))
+            .expect("in the tray");
+        if owner(domino) != seat {
+            continue;
+        }
+        let (first, second) = if puzzle.dominoes[domino].first() == x {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let turns = if second.col > first.col {
+            0
+        } else if second.row > first.row {
+            1
+        } else if second.col < first.col {
+            2
+        } else {
+            3
+        };
+        let selector = format!("button.bone[data-domino='{domino}']");
+        for _ in 0..turns {
+            // A click with no count, as Enter makes.
+            click(document, &selector);
+            leptos::task::tick().await;
+        }
+        drag(document, domino, [first, second]).await;
+    }
 }
 
 fn laid(document: &JsValue) -> usize {
@@ -158,7 +238,9 @@ async fn a_move_shows_on_the_other_screen_within_two_seconds() {
     assert!(took <= 2_000.0, "{took} ms");
 
     // And back again.
-    let selector = ".board button.bone[data-domino='0']";
+    lay(&bo.page, 1);
+    until(&ann.page, "Bo's move", |page| laid(page) == 2).await;
+    let selector = ".board button.bone[data-domino='1']";
     send(
         &bo.page,
         selector,
@@ -169,8 +251,8 @@ async fn a_move_shows_on_the_other_screen_within_two_seconds() {
     // Before any answer can have arrived.
     leptos::task::tick().await;
     leptos::task::tick().await;
-    assert_eq!(laid(&bo.page), 0, "a player's own move shows at once");
-    let took = until(&ann.page, "Bo's move", |page| laid(page) == 0).await;
+    assert_eq!(laid(&bo.page), 1, "a player's own move shows at once");
+    let took = until(&ann.page, "Bo's move", |page| laid(page) == 1).await;
     assert!(took <= 2_000.0, "{took} ms");
     assert_eq!(text(&ann.page, "[role=alert]"), "");
     ann.leave();
@@ -210,7 +292,7 @@ async fn a_dropped_connection_is_picked_up_again() {
     })
     .await;
     // A move that cannot be sent is taken back.
-    lay(&bo.page, 0);
+    lay(&bo.page, 1);
     until(&bo.page, "the move taken back", |page| laid(page) == 0).await;
 
     js_sys::Reflect::set(&window, &"fetch".into(), &real).expect("settable");
@@ -220,6 +302,94 @@ async fn a_dropped_connection_is_picked_up_again() {
     .await;
     lay(&ann.page, 0);
     until(&bo.page, "Ann's move", |page| laid(page) == 1).await;
+    ann.leave();
+    bo.leave();
+}
+
+#[wasm_bindgen_test]
+async fn two_players_solve_a_board_together() {
+    let (ann, bo, _) = two_players().await;
+    let seed = text(&ann.page, ".lobby .seed");
+    let seed = seed
+        .strip_prefix("seed ")
+        .and_then(|seed| seed.parse().ok());
+    let puzzle =
+        generate(seed.expect("a seed"), Difficulty::Easy, GENERATOR_VERSION).expect("a board");
+    let dominoes = puzzle.dominoes.len();
+    let half = dominoes.div_ceil(2);
+    assert_eq!(all(&ann.page, ".tray ul.mine button").len(), half);
+    assert_eq!(all(&bo.page, ".tray ul.mine button").len(), dominoes - half);
+
+    // Ann cannot move one of Bo's.
+    lay(&ann.page, 1);
+    sleep(100).await;
+    assert_eq!(laid(&ann.page), 0);
+    assert!(text(&ann.page, ".said").contains("Bo's"));
+
+    lay_share(&ann.page, &puzzle, 0).await;
+    until(&bo.page, "Ann's half", |page| laid(page) == half).await;
+    lay_share(&bo.page, &puzzle, 1).await;
+    for page in [&ann.page, &bo.page] {
+        until(page, "the board solved", |page| {
+            text(page, ".message").starts_with("Solved")
+        })
+        .await;
+    }
+    assert!(all(&ann.page, ".pings").is_empty(), "the room has ended");
+    ann.leave();
+    bo.leave();
+}
+
+#[wasm_bindgen_test]
+async fn a_ping_reaches_the_partner() {
+    let (ann, bo, _) = two_players().await;
+    click(&ann.page, "button.ping-look");
+    wait_for(&ann.page, "button.point").await;
+    click(&ann.page, "button.point");
+    wait_for(&bo.page, ".ping-mark").await;
+    assert!(text(&bo.page, ".ping-heard").starts_with("Ann: “Look here” (row "));
+    assert!(all(&ann.page, ".ping-mark").is_empty(), "not to oneself");
+    assert!(all(&ann.page, "button.point").is_empty());
+
+    click(&bo.page, "button.ping-nice");
+    until(&ann.page, "Bo's ping", |page| {
+        text(page, ".ping-heard") == "Bo: “Nice”"
+    })
+    .await;
+    ann.leave();
+    bo.leave();
+}
+
+#[wasm_bindgen_test]
+async fn a_room_on_a_catacombs_board_is_fogged_for_both() {
+    call(&storage(), "clear", &[]);
+    let ann = Player::arrive(None);
+    click(&ann.page, "button.friend");
+    wait_for(&ann.page, "input.nickname").await;
+    fill(&ann.page, "input.nickname", "Ann");
+    let select = &all(&ann.page, "#room-size")[0];
+    js_sys::Reflect::set(select, &"value".into(), &"catacombs-1".into()).expect("settable");
+    send(&ann.page, "#room-size", "Event", "change", &[]);
+    click(&ann.page, "button.open-room");
+    wait_for(&ann.page, ".board .cell.fogged").await;
+    assert_eq!(text(&ann.page, ".lobby .seed"), "Catacombs: Board 1");
+    let link = text(&ann.page, ".invite");
+    let (_, id) = link.split_once("?room=").expect("a link");
+    call(
+        &storage(),
+        "removeItem",
+        &[format!("boneyard.seat.{id}").into()],
+    );
+
+    let bo = Player::arrive(Some(id.to_string()));
+    wait_for(&bo.page, "button.join-room").await;
+    fill(&bo.page, "input.nickname", "Bo");
+    click(&bo.page, "button.join-room");
+    wait_for(&bo.page, ".board .cell.fogged").await;
+    assert_eq!(
+        all(&bo.page, ".cell.fogged").len(),
+        all(&ann.page, ".cell.fogged").len()
+    );
     ann.leave();
     bo.leave();
 }

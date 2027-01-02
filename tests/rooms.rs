@@ -120,7 +120,7 @@ async fn a_room_is_created_joined_read_and_updated() {
     assert_eq!(full.status, 409);
     assert!(full.reply.token.is_none());
 
-    let updated = post(&service, &turn(&id, 2, 0), Some(&bob)).await;
+    let updated = post(&service, &turn(&id, 2, 1), Some(&bob)).await;
     assert_eq!(updated.status, 200, "{updated:?}");
     assert_eq!(updated.reply.room.as_ref().unwrap().version, 3);
 
@@ -130,7 +130,7 @@ async fn a_room_is_created_joined_read_and_updated() {
     assert_eq!((room.version, room.names.len()), (3, 2));
     let puzzle = generate(7, Difficulty::Easy, GENERATOR_VERSION).unwrap();
     assert_eq!(
-        room.game(&puzzle).unwrap().facing(0),
+        room.game(&puzzle).unwrap().facing(1),
         Some(engine::Direction::Down)
     );
     assert!(read.reply.token.is_none());
@@ -446,4 +446,126 @@ async fn a_bad_nickname_is_refused() {
     }
     let read = get(&service, &format!("id={id}")).await;
     assert_eq!(read.reply.room.unwrap().names, ["Ann"]);
+}
+
+/// The updates that put each of the solution's dominoes where it belongs, each
+/// with the seat whose domino it is.
+fn solving_updates(puzzle: &engine::Puzzle) -> Vec<(usize, String)> {
+    let mut used = vec![false; puzzle.dominoes.len()];
+    let mut updates = Vec::new();
+    for placed in &puzzle.solution {
+        let [(a, x), (b, y)] = placed.halves();
+        let index = (0..puzzle.dominoes.len())
+            .find(|&i| {
+                let d = puzzle.dominoes[i];
+                !used[i] && ((d.first(), d.second()) == (x, y) || (d.first(), d.second()) == (y, x))
+            })
+            .unwrap();
+        used[index] = true;
+        let (first, second) = if puzzle.dominoes[index].first() == x {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let turns = if second.col > first.col {
+            0
+        } else if second.row > first.row {
+            1
+        } else if second.col < first.col {
+            2
+        } else {
+            3
+        };
+        let seat = engine::owner(index);
+        for _ in 0..turns {
+            updates.push((seat, format!("move=rotate&domino={index}")));
+        }
+        let (row, col) = (first.row, first.col);
+        updates.push((
+            seat,
+            format!("move=place&domino={index}&row={row}&col={col}"),
+        ));
+    }
+    updates
+}
+
+/// A room with both seats taken, and their tokens.
+async fn pair(service: &Service) -> (String, [String; 2]) {
+    let (id, ann) = create(service).await;
+    let joined = post(service, &format!("action=join&id={id}&name=426f"), None).await;
+    (id, [ann, joined.reply.token.unwrap()])
+}
+
+#[tokio::test]
+async fn two_players_solve_a_board_and_neither_moves_the_others_dominoes() {
+    let redis = Redis::start().await;
+    let service = redis.service().await;
+    let (id, tokens) = pair(&service).await;
+    let puzzle = generate(7, Difficulty::Easy, GENERATOR_VERSION).unwrap();
+    let updates = solving_updates(&puzzle);
+    assert!([0, 1].iter().all(|s| updates.iter().any(|u| u.0 == *s)));
+
+    let mut version = 2;
+    for (seat, mv) in updates {
+        let query = format!("action=update&id={id}&version={version}&{mv}");
+        let refused = post(&service, &query, Some(&tokens[1 - seat])).await;
+        assert_eq!(refused.status, 403, "{refused:?}");
+        let taken = post(&service, &query, Some(&tokens[seat])).await;
+        assert_eq!(taken.status, 200, "{taken:?}");
+        version = taken.reply.room.unwrap().version;
+    }
+    let read = get(&service, &format!("id={id}")).await;
+    assert!(read.reply.room.unwrap().solved);
+}
+
+#[tokio::test]
+async fn pings_reach_the_other_player() {
+    let redis = Redis::start().await;
+    let service = redis.service().await;
+    let (id, [ann, bo]) = pair(&service).await;
+    let puzzle = generate(7, Difficulty::Easy, GENERATOR_VERSION).unwrap();
+    let at = puzzle.board.regions()[0].cells[0];
+    let ping = format!("action=ping&id={id}");
+    let cell = format!("&row={}&col={}", at.row, at.col);
+
+    let looked = post(&service, &format!("{ping}&ping=look{cell}"), Some(&ann)).await;
+    assert_eq!(looked.status, 200, "{looked:?}");
+    for kind in ["turn", "nice"] {
+        let sent = post(&service, &format!("{ping}&ping={kind}"), Some(&bo)).await;
+        assert_eq!(sent.status, 200, "{sent:?}");
+    }
+    let read = get(&service, &format!("id={id}&version=2")).await;
+    let pings: Vec<_> = (read.reply.room.unwrap().pings.into_iter())
+        .map(|sent| (sent.seat, sent.ping))
+        .collect();
+    assert_eq!(
+        pings,
+        [(0, engine::Ping::Look(at)), (1, engine::Ping::Nice)]
+    );
+
+    for (query, token, status) in [
+        (format!("{ping}&ping=nice"), None, 403),
+        (format!("{ping}&ping=shout"), Some(ann.as_str()), 400),
+        (format!("{ping}&ping=cell"), Some(ann.as_str()), 400),
+        (format!("{ping}&ping=look&row=50&col=50"), Some(&ann), 422),
+    ] {
+        assert_eq!(
+            post(&service, &query, token).await.status,
+            status,
+            "{query}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_room_can_be_made_on_a_world_board() {
+    let redis = Redis::start().await;
+    let service = redis.service().await;
+    let query = "action=create&board=catacombs-1&name=416e6e";
+    let answer = post(&service, query, None).await;
+    assert_eq!(answer.status, 201, "{answer:?}");
+    let room = answer.reply.room.unwrap();
+    assert_eq!(room.world.as_deref(), Some("catacombs-1"));
+    let unknown = "action=create&board=nowhere&name=416e6e";
+    assert_eq!(post(&service, unknown, None).await.status, 400);
 }

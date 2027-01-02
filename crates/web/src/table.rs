@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use engine::{
-    Cell, Direction, Domino, Game, History, Power, Puzzle, RegionStatus, SavedGame, SavedRun,
+    Cell, Direction, Domino, Game, History, Ping, Pinged, Power, Puzzle, RegionStatus, SavedGame,
+    SavedRun, owner,
 };
 use leptos::ev::{KeyboardEvent, MouseEvent, PointerEvent};
 use leptos::prelude::*;
@@ -12,6 +13,7 @@ use leptos::wasm_bindgen::closure::Closure;
 use leptos::web_sys::js_sys::{Date, Function, Reflect};
 use leptos::web_sys::{Element, HtmlElement};
 
+mod coop;
 mod hinting;
 mod play;
 mod run;
@@ -24,10 +26,19 @@ pub use run::RunActions;
 pub struct Shared {
     /// The game as the room has it, with this player's unanswered moves.
     pub game: RwSignal<Option<Game>>,
+    /// This player's seat.
+    pub seat: usize,
+    /// The seated players' nicknames, in seat order.
+    pub names: RwSignal<Vec<String>>,
+    /// Each seat's latest ping.
+    pub pings: RwSignal<Vec<Pinged>>,
     /// Told each move this player makes.
     pub on_move: Callback<engine::Move>,
+    /// Told each ping this player sends.
+    pub on_ping: Callback<Ping>,
 }
 
+use coop::{PingBar, PingMark, PingTargets, Pointing};
 use hinting::{HintButton, HintPanel, Shown};
 use play::{Made, Move};
 use run::{Choice, Outcome, Powers, RunBar};
@@ -90,8 +101,10 @@ struct Table {
     /// The storage key a board of its own is kept under. A run has one key.
     slot: StoredValue<String>,
     on_solved: Callback<()>,
-    /// Where moves on a shared board are sent.
-    sent: Option<Callback<engine::Move>>,
+    /// Given when the board is shared with a friend.
+    shared: Option<Shared>,
+    /// The ping that is waiting to be told which cell it is about.
+    pointing: RwSignal<Option<Pointing>>,
     puzzle: StoredValue<Puzzle>,
     play: RwSignal<Play>,
     /// The run's power that is waiting to be told what to act on.
@@ -193,6 +206,10 @@ impl Table {
     /// Makes a move, if the engine allows it. A domino that changes between
     /// tray and board gets a new button, so focus is put back on it.
     fn act(self, index: usize, step: Move) {
+        if !self.mine(index) {
+            self.refuse_theirs();
+            return;
+        }
         let mut next = self.play.get_untracked();
         let Some(made) = next.make(index, step) else {
             return;
@@ -214,8 +231,8 @@ impl Table {
         self.sync();
         self.save();
         self.report();
-        if let Some(sent) = self.sent {
-            sent.run(step.of(index));
+        if let Some(shared) = self.shared {
+            shared.on_move.run(step.of(index));
         }
         leptos::task::spawn_local(async move {
             leptos::task::tick().await;
@@ -224,6 +241,11 @@ impl Table {
                 let _ = button.focus();
             }
         });
+    }
+
+    fn refuse_theirs(self) {
+        let words = untrack(|| format!("That domino is {}'s", self.partner()));
+        self.said.set(words);
     }
 
     /// Shows a shared board as the room now has it.
@@ -311,7 +333,7 @@ impl Table {
             let statuses = game.statuses();
             if game.is_solved() {
                 // Two clocks would disagree, so a shared board has none.
-                if self.sent.is_some() {
+                if self.shared.is_some() {
                     return "Solved. Every region checks out.".to_string();
                 }
                 let time = clock::text(self.elapsed.get());
@@ -397,6 +419,10 @@ impl Table {
     fn press(self, index: usize, event: PointerEvent) {
         let over = self.play.with_untracked(Play::over);
         if event.button() != 0 || self.drag.get_untracked().is_some() || over {
+            return;
+        }
+        if !self.mine(index) {
+            self.refuse_theirs();
             return;
         }
         let Some(button) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
@@ -603,7 +629,8 @@ pub fn PlayTable(
     let table = Table {
         slot: StoredValue::new(kept_as),
         on_solved: on_solved.unwrap_or_else(|| Callback::new(|()| {})),
-        sent: shared.map(|shared| shared.on_move),
+        shared,
+        pointing: RwSignal::new(None),
         puzzle: StoredValue::new(puzzle),
         play: RwSignal::new(play),
         armed: RwSignal::new(None),
@@ -794,13 +821,32 @@ pub fn PlayTable(
         .enumerate()
         .map(|(index, &placed)| move || placed.get().then(|| view! { <Piece table index/> }))
         .collect_view();
-    let tray = placed
-        .iter()
-        .enumerate()
-        .map(|(index, &placed)| {
-            view! { <li>{move || (!placed.get()).then(|| view! { <Piece table index/> })}</li> }
-        })
-        .collect_view();
+    // A shared tray is split, with this player's dominoes first.
+    let slots = |wanted: Option<usize>| {
+        placed
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| wanted.is_none_or(|seat| owner(index) == seat))
+            .map(|(index, &placed)| {
+                view! { <li>{move || (!placed.get()).then(|| view! { <Piece table index/> })}</li> }
+            })
+            .collect_view()
+    };
+    let tray = match shared {
+        None => view! {
+            <h2>"The tray"</h2>
+            <ul>{slots(None)}</ul>
+        }
+        .into_any(),
+        Some(shared) => view! {
+            <h2>"Your bones"</h2>
+            <ul class="mine">{slots(Some(shared.seat))}</ul>
+            <h2>{move || format!("{}'s bones", table.partner())}</h2>
+            <ul class="theirs">{slots(Some((shared.seat + 1) % engine::SEATS))}</ul>
+        }
+        .into_any(),
+    };
+    let points: Vec<Cell> = cells().copied().collect();
 
     view! {
         <div class="controls">
@@ -843,6 +889,7 @@ pub fn PlayTable(
             }}
             <HintButton table in_run=run.is_some()/>
         </div>
+        {shared.is_some().then(|| view! { <PingBar table/> })}
         <HintPanel table/>
         <p class="message" class:solved=move || table.solved() role="status">
             {move || table.message()}
@@ -876,13 +923,14 @@ pub fn PlayTable(
                         <g class="outline">{outlines}</g>
                     </svg>
                     {on_board}
+                    <PingMark table/>
+                    <PingTargets table cells=points/>
                     {tags}
                     {targets}
                 </div>
             </section>
             <section class="tray" aria-label="Tray">
-                <h2>"The tray"</h2>
-                <ul>{tray}</ul>
+                {tray}
             </section>
         </div>
         {move || {
@@ -956,6 +1004,8 @@ fn Piece(table: Table, index: usize) -> impl IntoView {
             class:upright=move || quarter_turns(facing()) % 2 == 1
             class:held=held
             class:locked=locked
+            class:theirs=!table.mine(index)
+            aria-disabled=(!table.mine(index)).then_some("true")
             class:wrong=move || table.is_wrong(index)
             data-domino=index
             data-facing=move || facing_name(facing())
@@ -963,7 +1013,14 @@ fn Piece(table: Table, index: usize) -> impl IntoView {
             data-col=move || corner().map(|(first, _)| first.col)
             style:--col=move || corner().map(|(_, at)| at.col.to_string())
             style:--row=move || corner().map(|(_, at)| at.row.to_string())
-            aria-label=move || table.play.with(|p| label(p, index))
+            aria-label=move || {
+                let words = table.play.with(|p| label(p, index));
+                if table.mine(index) {
+                    words
+                } else {
+                    format!("{words}, {}'s", table.partner())
+                }
+            }
             on:pointerdown=move |event| table.press(index, event)
             on:pointermove=move |event| table.pointer_move(event)
             on:pointerup=move |event| table.release(event)
