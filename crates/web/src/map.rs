@@ -94,6 +94,8 @@ pub fn Map(
                         on:click=move |_| on_open.run(id.clone())
                     >
                         {name.clone()}
+                        // Not drawn, but keeps the words apart when read.
+                        " "
                         <small>{state}</small>
                     </button>
                 </li>

@@ -35,3 +35,14 @@ opt-level = 3
 [[bin]]
 name = "rooms"
 path = "api/rooms.rs"
+
+# The page is downloaded, so small matters more than fast. The engine stays
+# fast, because generating boards is its work.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.release.package.engine]
+opt-level = 3

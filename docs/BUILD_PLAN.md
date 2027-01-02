@@ -295,7 +295,7 @@ Vercel documents WebSockets for Node, Bun, and Python, but not for Rust. With fe
 
 ## Phase G: Finish
 
-### [ ] 28. Final pass
+### [x] 28. Final pass
 
 **Build:** test on a real phone, check keyboard and screen reader use, trim the WebAssembly download, and write a short README covering setup, deployment, and adding a world.
 
@@ -457,3 +457,6 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2027-01-01 | 27 | A challenge is a new solo room on the ghost's board. It is sent the whole ghost, and the page replays it against its own clock. The board is named only once the challenge starts | The replay is smooth at the original pace without reading the server for it |
 | 2027-01-01 | 27 | A challenger whose ghost finishes first plays on to their own time, and every solved attempt makes a new link | A time can be sent back |
 | 2027-01-01 | 27 | A ghost can be raced any number of times, by its maker too, so a second try knows the board | Without accounts a limit would be easy to get round |
+| 2027-01-01 | 28 | The release profile builds for size (`opt-level = "z"`, LTO, stripped), with the engine still at 3; the page's WebAssembly went from 6.3 MB to 1.2 MB | A smaller download without slowing generation, and development builds are unchanged |
+| 2027-01-01 | 28 | A press that removes the button with the focus leaves focus on the part of the page that changed | A keyboard player keeps their place |
+| 2027-01-01 | 28 | The accessibility check was axe-core 4.14.1, run once over the browser tests' screens and not added to the project | It is not a dependency the plan names |

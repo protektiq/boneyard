@@ -124,6 +124,12 @@ button[aria-pressed="true"] {
   box-shadow: 4px 4px 0 var(--magenta);
 }
 
+/* Focus is put here only to keep a player's place, so it draws nothing. */
+.area:focus,
+.lobby:focus {
+  outline: none;
+}
+
 :focus-visible {
   outline: 3px solid var(--cyan);
   outline-offset: 3px;

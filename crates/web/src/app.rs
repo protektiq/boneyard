@@ -9,6 +9,7 @@ use crate::deal::{
     LEVELS, News, Pool, Worker, catacombs, name, new_game, room_board, run_board, run_request,
     world_game,
 };
+use crate::focus;
 use crate::lobby::{Link, Lobby};
 use crate::map::{self, Map};
 use crate::net;
@@ -467,8 +468,31 @@ pub fn App(
         }
     };
 
+    // The part below the header, which takes the focus when the button that
+    // had it is gone.
+    let area = NodeRef::<leptos::html::Div>::new();
+    let find = move || area.try_get_untracked().flatten().map(Into::into);
+    // Nothing is moved before the player has pressed something.
+    let pressed = StoredValue::new(false);
+    let keep = move || {
+        if pressed.try_get_value() == Some(true) {
+            focus::keep(find);
+        }
+    };
+    // Some screens change only once the worker has answered.
+    Effect::new(move || {
+        screen.track();
+        keep();
+    });
+
     view! {
-        <main class:bone-set=wearing>
+        <main
+            class:bone-set=wearing
+            on:click=move |_| {
+                pressed.set_value(true);
+                keep();
+            }
+        >
             <header>
                 <div>
                     <h1>"Boneyard"</h1>
@@ -553,7 +577,9 @@ pub fn App(
                         }
                     })
             }}
-            {table}
+            <div class="area" tabindex="-1" node_ref=area>
+                {table}
+            </div>
             <dl class="key">
                 <div><dt>"7"</dt><dd>"Adds up to 7"</dd></div>
                 <div><dt>">7"</dt><dd>"More than 7"</dd></div>

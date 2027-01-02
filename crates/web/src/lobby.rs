@@ -16,6 +16,7 @@ use leptos::web_sys::js_sys::{Date, Reflect};
 use crate::app::random_seed;
 use crate::clock;
 use crate::deal::{LEVELS, catacombs, name, room_request, room_world_request};
+use crate::focus;
 use crate::map;
 use crate::net;
 use crate::store;
@@ -1097,6 +1098,13 @@ pub fn Lobby(
         let count = friends.count.get()?;
         Some(format!("Starting in {count}"))
     };
+    // A form goes only once the server has answered, after the press.
+    Effect::new(move |before: Option<()>| {
+        friends.stage.track();
+        if before.is_some() {
+            focus::keep(move || root.try_get_untracked().flatten().map(Into::into));
+        }
+    });
     let raced = Memo::new(move |_| friends.race.with(Option::is_some));
     let won = Signal::derive(move || {
         friends
@@ -1138,7 +1146,7 @@ pub fn Lobby(
     };
 
     view! {
-        <section class="lobby" aria-label="With a friend" node_ref=root>
+        <section class="lobby" aria-label="With a friend" tabindex="-1" node_ref=root>
             {panel}
             <p class="readout link-state" role="status">
                 {move || {

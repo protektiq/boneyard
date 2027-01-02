@@ -139,7 +139,8 @@ struct Table {
 impl Table {
     fn button(self, index: usize) -> Option<HtmlElement> {
         let selector = format!("button[data-domino='{index}']");
-        let found = self.root.get_untracked()?.query_selector(&selector);
+        // The board may have been left since the move.
+        let found = self.root.try_get_untracked()??.query_selector(&selector);
         found.ok()??.dyn_into().ok()
     }
 

@@ -366,3 +366,16 @@ async fn the_bone_set_cannot_be_had_before_the_boss() {
     assert!(all(&document, "button.set").is_empty());
     frame.remove();
 }
+
+#[wasm_bindgen_test]
+async fn focus_stays_on_the_page_when_its_button_goes() {
+    let (frame, document, _mounted) = open_with(360, &[("boneyard.place", "map".to_string())]);
+    let focused = || get(&get(&document, "activeElement"), "className").as_string();
+    for selector in [node("1"), "button.to-map".to_string()] {
+        call(&all(&document, &selector)[0], "focus", &[]);
+        click(&document, &selector).await;
+        assert!(all(&document, &selector).is_empty());
+        assert_eq!(focused().as_deref(), Some("area"), "after {selector}");
+    }
+    frame.remove();
+}

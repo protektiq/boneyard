@@ -4,6 +4,7 @@ mod app;
 mod clock;
 mod deal;
 mod draw;
+mod focus;
 mod hint;
 mod lobby;
 mod map;

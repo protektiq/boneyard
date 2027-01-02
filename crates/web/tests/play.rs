@@ -693,3 +693,16 @@ async fn the_timer_pauses_while_the_tab_is_hidden() {
     frame.remove();
     evaluate("Date.now = window.realNow");
 }
+
+#[wasm_bindgen_test]
+async fn leaving_a_board_right_after_a_move_is_harmless() {
+    let (frame, inner, _mounted) = open(360, Difficulty::Easy, 2);
+    let element = bone(&inner, 0);
+    let init = [("key", "ArrowRight".into())];
+    dispatch(&inner, &element, "KeyboardEvent", "keydown", &init);
+    // Before the page has put focus back on the domino it moved.
+    call(&one(&inner, "button.adventure"), "click", &[]);
+    tick().await;
+    assert_eq!(all(&inner, ".map").len(), 1);
+    frame.remove();
+}
