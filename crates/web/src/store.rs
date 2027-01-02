@@ -11,13 +11,48 @@ pub const GAME: &str = "boneyard.game";
 /// The run, whether being played or ended.
 const RUN: &str = "boneyard.run";
 
-/// `map`, `run`, a world board's id, or empty for a random board.
+/// `map`, `run`, `friend`, a world board's id, or empty for a random board.
 const PLACE: &str = "boneyard.place";
 
 const PROGRESS: &str = "boneyard.progress.catacombs";
 
 /// `bone` while the bone dominoes are switched on.
 const SET: &str = "boneyard.set";
+
+/// The last room a seat was taken in.
+const ROOM: &str = "boneyard.room";
+
+/// The nickname last used.
+const NAME: &str = "boneyard.name";
+
+/// The key of the secret that holds a seat in a room.
+fn seat_key(room: &str) -> String {
+    format!("boneyard.seat.{room}")
+}
+
+pub fn seat(room: &str) -> Option<String> {
+    read(&seat_key(room)).filter(|token| !token.is_empty())
+}
+
+pub fn save_seat(room: &str, token: &str) {
+    write(&seat_key(room), token);
+}
+
+pub fn room() -> Option<String> {
+    read(ROOM).filter(|id| !id.is_empty())
+}
+
+pub fn save_room(id: &str) {
+    write(ROOM, id);
+}
+
+pub fn name() -> String {
+    read(NAME).unwrap_or_default()
+}
+
+pub fn save_name(name: &str) {
+    write(NAME, name);
+}
 
 /// The key of the game on one board of a world.
 pub fn world_board(id: &str) -> String {

@@ -84,7 +84,10 @@ async fn post(service: &Service, query: &str, token: Option<&str>) -> Answer {
 }
 
 fn create_query() -> String {
-    format!("action=create&seed=7&difficulty=easy&generator_version={GENERATOR_VERSION}")
+    // The name is "Ann" in hexadecimal.
+    format!(
+        "action=create&seed=7&difficulty=easy&generator_version={GENERATOR_VERSION}&name=416e6e"
+    )
 }
 
 /// A room with one player: its ID and that player's token.
@@ -108,12 +111,12 @@ async fn a_room_is_created_joined_read_and_updated() {
     assert_eq!(ann.len(), 32);
     assert_ne!(id, create(&service).await.0);
 
-    let joined = post(&service, &format!("action=join&id={id}"), None).await;
+    let joined = post(&service, &format!("action=join&id={id}&name=426f"), None).await;
     assert_eq!(joined.status, 200);
     assert_eq!(joined.reply.seat, Some(1));
     let bob = joined.reply.token.unwrap();
     assert_ne!(ann, bob);
-    let full = post(&service, &format!("action=join&id={id}"), None).await;
+    let full = post(&service, &format!("action=join&id={id}&name=426f"), None).await;
     assert_eq!(full.status, 409);
     assert!(full.reply.token.is_none());
 
@@ -124,7 +127,7 @@ async fn a_room_is_created_joined_read_and_updated() {
     let read = get(&service, &format!("id={id}")).await;
     assert_eq!(read.status, 200);
     let room = read.reply.room.unwrap();
-    assert_eq!((room.version, room.players), (3, 2));
+    assert_eq!((room.version, room.names.len()), (3, 2));
     let puzzle = generate(7, Difficulty::Easy, GENERATOR_VERSION).unwrap();
     assert_eq!(
         room.game(&puzzle).unwrap().facing(0),
@@ -232,7 +235,7 @@ async fn two_players_joining_at_once_cannot_share_a_seat() {
     let redis = Redis::start().await;
     let service = redis.service().await;
     let (id, _) = create(&service).await;
-    let query = format!("action=join&id={id}");
+    let query = format!("action=join&id={id}&name=426f");
     let (a, b) = tokio::join!(post(&service, &query, None), post(&service, &query, None));
     let mut statuses = [a.status, b.status];
     statuses.sort_unstable();
@@ -294,9 +297,13 @@ async fn bad_requests_and_missing_rooms_are_named() {
     let missing = "0".repeat(32);
     assert_eq!(get(&service, &format!("id={missing}")).await.status, 404);
     assert_eq!(
-        post(&service, &format!("action=join&id={missing}"), None)
-            .await
-            .status,
+        post(
+            &service,
+            &format!("action=join&id={missing}&name=426f"),
+            None
+        )
+        .await
+        .status,
         404
     );
     for query in ["", "id=short", "id=../../etc", "action=join"] {
@@ -385,4 +392,58 @@ async fn a_tls_address_that_cannot_connect_is_an_error_not_a_crash() {
             .is_err()
     );
     assert!(Service::connect("not a url").await.is_err());
+}
+
+#[tokio::test]
+async fn players_are_named_and_a_token_says_which_seat_it_holds() {
+    let redis = Redis::start().await;
+    let service = redis.service().await;
+    let (id, ann) = create(&service).await;
+    // "  Zoë " comes in trimmed.
+    let joined = post(
+        &service,
+        &format!("action=join&id={id}&name=20205a6fc3ab20"),
+        None,
+    )
+    .await;
+    assert_eq!(joined.status, 200, "{joined:?}");
+    assert_eq!(joined.reply.room.unwrap().names, ["Ann", "Zoë"]);
+    let bo = joined.reply.token.unwrap();
+
+    for (token, seat) in [
+        (Some(ann.as_str()), Some(0)),
+        (Some(bo.as_str()), Some(1)),
+        (Some("guess"), None),
+        (None, None),
+    ] {
+        for version in [0, 2] {
+            let read = service
+                .handle(Request {
+                    method: "GET",
+                    query: &format!("id={id}&version={version}"),
+                    token,
+                    address: "192.0.2.1",
+                })
+                .await;
+            assert_eq!(read.reply.seat, seat);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_bad_nickname_is_refused() {
+    let redis = Redis::start().await;
+    let service = redis.service().await;
+    let (id, _) = create(&service).await;
+    let long = "41".repeat(21);
+    // Missing, blank, odd, not hexadecimal, not text, a line break, too long.
+    for name in ["", "2020", "4", "zz", "ff", "410a42", long.as_str()] {
+        let join = format!("action=join&id={id}&name={name}");
+        assert_eq!(post(&service, &join, None).await.status, 400, "{name}");
+        let create =
+            format!("action=create&seed=1&difficulty=easy&generator_version=2&name={name}");
+        assert_eq!(post(&service, &create, None).await.status, 400, "{name}");
+    }
+    let read = get(&service, &format!("id={id}")).await;
+    assert_eq!(read.reply.room.unwrap().names, ["Ann"]);
 }

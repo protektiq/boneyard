@@ -2,7 +2,7 @@
 
 use engine::{
     Cell, Difficulty, GENERATOR_VERSION, JsonError, Move, MoveError, Puzzle, Room, RoomError,
-    SEATS, generate,
+    SEATS, generate, nickname,
 };
 
 fn puzzle() -> Puzzle {
@@ -45,7 +45,7 @@ fn solving_moves(puzzle: &Puzzle) -> Vec<Move> {
 }
 
 fn room() -> Room {
-    Room::new(puzzle(), "ann".into())
+    Room::new(puzzle(), "ann".into(), "Ann").unwrap()
 }
 
 #[test]
@@ -60,10 +60,10 @@ fn a_new_room_seats_its_creator_at_version_one() {
 #[test]
 fn joining_takes_the_next_seat_until_the_room_is_full() {
     let mut room = room();
-    assert_eq!(room.join("bob".into()), Ok(1));
+    assert_eq!(room.join("bob".into(), "Bo"), Ok(1));
     assert_eq!(room.version(), 2);
     assert_eq!(SEATS, 2);
-    assert_eq!(room.join("cat".into()), Err(RoomError::Full));
+    assert_eq!(room.join("cat".into(), "Cat"), Err(RoomError::Full));
     assert_eq!(room.version(), 2);
 }
 
@@ -78,7 +78,7 @@ fn a_move_goes_through_the_game_and_raises_the_version() {
 #[test]
 fn a_move_against_an_old_version_is_refused() {
     let mut room = room();
-    room.join("bob".into()).unwrap();
+    room.join("bob".into(), "Bo").unwrap();
     let before = room.clone();
     let turn = Move::Rotate { domino: 0 };
     assert_eq!(room.apply("ann", 1, turn), Err(RoomError::Stale));
@@ -156,7 +156,7 @@ fn a_solved_room_takes_no_more_moves() {
 #[test]
 fn a_stored_room_reads_back_the_same() {
     let mut room = room();
-    room.join("bob".into()).unwrap();
+    room.join("bob".into(), "Bo").unwrap();
     for mv in solving_moves(&puzzle()).into_iter().take(3) {
         let version = room.version();
         room.apply("bob", version, mv).unwrap();
@@ -170,7 +170,7 @@ fn damaged_room_text_is_an_error() {
     for bad in ["", "[]", "{}", &text[..text.len() / 2]] {
         assert!(Room::from_json(bad).is_err(), "{bad}");
     }
-    let newer = text.replacen("\"version\":1", "\"version\":9", 1);
+    let newer = text.replacen("\"version\":2", "\"version\":9", 1);
     assert_eq!(Room::from_json(&newer), Err(JsonError::Version(9)));
     let crowded = text.replace("[\"ann\"]", "[\"ann\",\"bob\",\"cat\"]");
     assert!(Room::from_json(&crowded).is_err());
@@ -185,11 +185,23 @@ fn a_view_rebuilds_the_game_without_naming_the_seats() {
     }
     let view = room.view();
     assert_eq!(view.version, room.version());
-    assert_eq!(view.players, 1);
+    assert_eq!(view.names, ["Ann"]);
     assert_eq!(view.seed, 7);
     let text = serde_json::to_string(&view).unwrap();
     assert!(!text.contains("ann"), "{text}");
     assert!(!text.contains("solution"), "{text}");
     let read: engine::RoomView = serde_json::from_str(&text).unwrap();
     assert_eq!(&read.game(&puzzle()).unwrap(), room.game());
+}
+
+#[test]
+fn a_nickname_is_short_plain_text() {
+    assert_eq!(nickname("  Zoë\t"), Ok("Zoë".to_string()));
+    assert_eq!(nickname(&"é".repeat(20)), Ok("é".repeat(20)));
+    for bad in ["", "   ", "a\nb", &"a".repeat(21)] {
+        assert_eq!(nickname(bad), Err(RoomError::Name), "{bad:?}");
+    }
+    let mut room = room();
+    assert_eq!(room.join("bob".into(), " "), Err(RoomError::Name));
+    assert_eq!((room.version(), room.seat_of("bob")), (1, None));
 }

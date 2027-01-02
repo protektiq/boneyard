@@ -287,3 +287,19 @@ async fn the_worker_deals_a_run_that_survives_a_reload() {
     assert!(all(&document, "[role=alert]").is_empty());
     frame.remove();
 }
+
+#[wasm_bindgen_test]
+async fn a_link_to_a_room_opens_the_lobby() {
+    call(&storage(), "clear", &[]);
+    let frame = visit();
+    let link = format!("/site/index.html?room={}", "0".repeat(32));
+    frame.set_attribute("src", &link).expect("src");
+    // Nothing serves rooms here, so it can only keep trying.
+    document_where(&frame, |found| {
+        text(found, ".link-state").contains("Lost the connection")
+    })
+    .await;
+    frame.remove();
+    // The other tests expect to start on a board.
+    call(&storage(), "clear", &[]);
+}

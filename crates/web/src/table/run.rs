@@ -41,7 +41,7 @@ impl Table {
     fn run<T: Default>(self, read: impl FnOnce(&Run) -> T) -> T {
         self.play.with(|play| match play {
             Play::Run(run) => read(run),
-            Play::Free(_) => T::default(),
+            Play::Free(_) | Play::Shared(_) => T::default(),
         })
     }
 

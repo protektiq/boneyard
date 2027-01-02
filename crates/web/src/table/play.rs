@@ -1,5 +1,6 @@
 //! What is being played on the table: a board of its own, which can be undone,
-//! or the current board of a run, where moves cost lifts.
+//! the current board of a run, where moves cost lifts, or a board shared with a
+//! friend, where the room has the last word.
 
 use engine::{Cell, Game, Hint, History, Outcome, Run};
 
@@ -7,6 +8,7 @@ use engine::{Cell, Game, Hint, History, Outcome, Run};
 pub enum Play {
     Free(History),
     Run(Box<Run>),
+    Shared(Game),
 }
 
 /// A move of one domino.
@@ -15,6 +17,17 @@ pub enum Move {
     Turn,
     Place(Cell),
     Lift,
+}
+
+impl Move {
+    /// The same move as a room hears it.
+    pub fn of(self, domino: usize) -> engine::Move {
+        match self {
+            Move::Turn => engine::Move::Rotate { domino },
+            Move::Place(at) => engine::Move::Place { domino, at },
+            Move::Lift => engine::Move::Remove { domino },
+        }
+    }
 }
 
 /// What a move did.
@@ -31,6 +44,7 @@ impl Play {
         match self {
             Play::Free(history) => history.game(),
             Play::Run(run) => run.game(),
+            Play::Shared(game) => game,
         }
     }
 
@@ -47,7 +61,7 @@ impl Play {
     /// The engine's hint. In a run it costs a lift, and a refusal says why.
     pub fn hint(&mut self) -> Result<Hint, String> {
         match self {
-            Play::Free(history) => history
+            Play::Free(_) | Play::Shared(_) => self
                 .game()
                 .hint()
                 .ok_or_else(|| "There is no hint for this board".to_string()),
@@ -71,6 +85,14 @@ impl Play {
                     Move::Lift => game.remove(index),
                 });
                 (moved == Ok(true)).then_some(Made::Moved)
+            }
+            Play::Shared(game) => {
+                if game.is_solved() {
+                    return None;
+                }
+                let before = game.clone();
+                step.of(index).make(game).ok()?;
+                (*game != before).then_some(Made::Moved)
             }
             Play::Run(run) => {
                 let outcome = match step {

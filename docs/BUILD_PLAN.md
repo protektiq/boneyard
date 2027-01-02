@@ -267,7 +267,7 @@ Vercel documents WebSockets for Node, Bun, and Python, but not for Rust. With fe
 - An illegal move is refused.
 - A read costs one Redis command, and the test prints the count.
 
-### [ ] 24. Lobby and syncing
+### [x] 24. Lobby and syncing
 
 **Build:** create a room, share a link, pick a nickname, and see who is there. Poll once a second during play, slow down when the tab is hidden, and stop when the room ends. Reconnect after a dropped connection.
 
@@ -432,3 +432,11 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2027-01-01 | 23 | A room is made from a seed, difficulty, and generator version, and players are sent those with the domino positions, not the board or solution | The same seed builds the same board in the browser. Chunk 25 adds adventure boards |
 | 2027-01-01 | 23 | Moves are place, remove, and turn; there is no undo or reset in a room yet | Chunks 25 and 26 decide what two players may take back |
 | 2027-01-01 | 23 | The room tests start their own `redis-server`, which CI installs | They run against real Redis without touching a database anyone else uses |
+| 2027-01-01 | 24 | Rooms hold a nickname for each seat (1 to 20 characters, sent as hexadecimal), so `ROOM_VERSION` is 2. A read that carries a seat's token also says which seat it holds, and still costs one Redis command | Names are part of who is there, and a reload has to find its seat |
+| 2027-01-01 | 24 | "Who is there" lists who has taken a seat, not who is connected now | Noticing who has left would need a write on every read |
+| 2027-01-01 | 24 | A link is `?room=<id>`, and the seat's token is kept in `localStorage` under the room's ID. "With a friend" goes back to the last room | A reload, or the link opened again, takes the same seat |
+| 2027-01-01 | 24 | A player's move shows at once and is then sent, one at a time. One turned down as out of date is sent again, at most twice more. One that may or may not have arrived is dropped, not resent | Resending a turn could turn a domino twice |
+| 2027-01-01 | 24 | The room is read once a second, every 10 seconds while the tab is hidden, and 2 then 4 seconds apart after failures. Reading stops when the board is solved or the room is gone | A shown tab catches up at once |
+| 2027-01-01 | 24 | A shared board has no clock, undo, or reset, and either player may move any domino until chunk 25 splits the tray | The server keeps no time yet, and one player should not take back the other's moves at a stroke |
+| 2027-01-01 | 24 | `examples/room_server.rs` serves the real room service on this machine, and CI runs it for the browser tests | Two players are tested against the server's own code, with no new crate |
+| 2027-01-01 | 24 | The browser test runner allows 90 seconds for each test file | The site tests outgrew the default 20 |

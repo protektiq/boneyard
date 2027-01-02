@@ -10,10 +10,24 @@ use crate::save::{PieceData, PuzzleData, hidden, pieces, read, set_out, write};
 use crate::{Cell, Difficulty, Game, JsonError, MoveError, Puzzle};
 
 /// The version written into every stored room.
-pub const ROOM_VERSION: u32 = 1;
+pub const ROOM_VERSION: u32 = 2;
 
 /// The most players in a room.
 pub const SEATS: usize = 2;
+
+/// The longest nickname, in characters.
+pub const NAME_LENGTH: usize = 20;
+
+/// A nickname as it is kept: trimmed, not empty, not too long, and with no
+/// control characters.
+pub fn nickname(text: &str) -> Result<String, RoomError> {
+    let name = text.trim();
+    let length = name.chars().count();
+    if length == 0 || length > NAME_LENGTH || name.chars().any(char::is_control) {
+        return Err(RoomError::Name);
+    }
+    Ok(name.to_string())
+}
 
 /// A change a player asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +35,17 @@ pub enum Move {
     Place { domino: usize, at: Cell },
     Remove { domino: usize },
     Rotate { domino: usize },
+}
+
+impl Move {
+    /// Makes the move on a game, if the game allows it.
+    pub fn make(self, game: &mut Game) -> Result<(), MoveError> {
+        match self {
+            Move::Place { domino, at } => game.place(domino, at),
+            Move::Remove { domino } => game.remove(domino),
+            Move::Rotate { domino } => game.rotate(domino),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +56,8 @@ pub struct Room {
     version: u64,
     /// Each seated player's secret token, in seat order.
     seats: Vec<String>,
+    /// Their nicknames, in the same order.
+    names: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,6 +66,7 @@ struct RoomData {
     version: u32,
     revision: u64,
     seats: Vec<String>,
+    names: Vec<String>,
     puzzle: PuzzleData,
     pieces: Vec<PieceData>,
     hidden: Vec<usize>,
@@ -46,14 +74,15 @@ struct RoomData {
 
 impl Room {
     /// A room with its creator in the first seat, at version 1.
-    pub fn new(puzzle: Puzzle, token: String) -> Room {
+    pub fn new(puzzle: Puzzle, token: String, name: &str) -> Result<Room, RoomError> {
         let game = Game::new(puzzle.board.clone(), puzzle.dominoes.clone());
-        Room {
+        Ok(Room {
             puzzle,
             game,
             version: 1,
+            names: vec![nickname(name)?],
             seats: vec![token],
-        }
+        })
     }
 
     pub fn version(&self) -> u64 {
@@ -70,10 +99,11 @@ impl Room {
     }
 
     /// Seats another player, and returns the seat.
-    pub fn join(&mut self, token: String) -> Result<usize, RoomError> {
+    pub fn join(&mut self, token: String, name: &str) -> Result<usize, RoomError> {
         if self.seats.len() >= SEATS {
             return Err(RoomError::Full);
         }
+        self.names.push(nickname(name)?);
         self.seats.push(token);
         self.version += 1;
         Ok(self.seats.len() - 1)
@@ -93,12 +123,7 @@ impl Room {
             return Err(RoomError::Move(MoveError::Solved));
         }
         let mut next = self.game.clone();
-        match mv {
-            Move::Place { domino, at } => next.place(domino, at),
-            Move::Remove { domino } => next.remove(domino),
-            Move::Rotate { domino } => next.rotate(domino),
-        }
-        .map_err(RoomError::Move)?;
+        mv.make(&mut next).map_err(RoomError::Move)?;
         if next != self.game {
             self.game = next;
             self.version += 1;
@@ -113,7 +138,7 @@ impl Room {
             seed: self.puzzle.seed,
             difficulty: self.puzzle.difficulty,
             generator_version: self.puzzle.generator_version,
-            players: self.seats.len(),
+            names: self.names.clone(),
             pieces: pieces(&self.game),
             hidden: hidden(&self.game),
             solved: self.game.is_solved(),
@@ -125,6 +150,7 @@ impl Room {
             version: ROOM_VERSION,
             revision: self.version,
             seats: self.seats.clone(),
+            names: self.names.clone(),
             puzzle: PuzzleData::from(&self.puzzle),
             pieces: pieces(&self.game),
             hidden: hidden(&self.game),
@@ -133,7 +159,12 @@ impl Room {
 
     pub fn from_json(text: &str) -> Result<Room, JsonError> {
         let data: RoomData = read(text, ROOM_VERSION)?;
-        if data.seats.is_empty() || data.seats.len() > SEATS {
+        let named = data.names.len() == data.seats.len()
+            && data
+                .names
+                .iter()
+                .all(|name| nickname(name).as_ref() == Ok(name));
+        if data.seats.is_empty() || data.seats.len() > SEATS || !named {
             return Err(JsonError::Damaged("the seats are wrong"));
         }
         let puzzle = data.puzzle.puzzle()?;
@@ -143,6 +174,7 @@ impl Room {
             game,
             version: data.revision,
             seats: data.seats,
+            names: data.names,
         })
     }
 }
@@ -155,7 +187,8 @@ pub struct RoomView {
     pub seed: u64,
     pub difficulty: Difficulty,
     pub generator_version: u32,
-    pub players: usize,
+    /// The seated players' nicknames, in seat order.
+    pub names: Vec<String>,
     pieces: Vec<PieceData>,
     hidden: Vec<usize>,
     pub solved: bool,
@@ -192,6 +225,12 @@ pub struct RoomReply {
     pub error: Option<String>,
 }
 
+impl RoomReply {
+    pub fn from_json(text: &str) -> Result<RoomReply, JsonError> {
+        serde_json::from_str(text).map_err(|error| JsonError::Syntax(error.to_string()))
+    }
+}
+
 /// Why a room refused a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomError {
@@ -199,6 +238,8 @@ pub enum RoomError {
     NotSeated,
     /// The move was made against another version of the room.
     Stale,
+    /// A nickname that is empty, too long, or not plain text.
+    Name,
     Move(MoveError),
 }
 
@@ -208,6 +249,7 @@ impl fmt::Display for RoomError {
             RoomError::Full => write!(f, "the room is full"),
             RoomError::NotSeated => write!(f, "you are not seated in this room"),
             RoomError::Stale => write!(f, "the room has changed since you last read it"),
+            RoomError::Name => write!(f, "a nickname is 1 to {NAME_LENGTH} characters"),
             RoomError::Move(error) => write!(f, "{error}"),
         }
     }

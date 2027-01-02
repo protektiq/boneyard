@@ -5,15 +5,19 @@ mod clock;
 mod deal;
 mod draw;
 mod hint;
+mod lobby;
 mod map;
+mod net;
 mod play;
 mod run_start;
 mod store;
 mod story;
+mod sync;
 mod table;
 
 pub use app::{App, random_seed};
 pub use deal::serve;
+pub use net::linked_room;
 pub use play::arrow_target;
 
 /// The stylesheet Trunk links into the page, for tests that build their own.

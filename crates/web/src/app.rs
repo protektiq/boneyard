@@ -1,13 +1,17 @@
-//! The page: a choice of size, the Catacombs, or a run, and what was chosen.
+//! The page: a choice of size, the Catacombs, a run, or a room shared with a
+//! friend, and what was chosen.
 
-use engine::{Difficulty, RUN_BOARDS, Run, SavedGame, SavedRun};
+use engine::{Difficulty, Puzzle, RUN_BOARDS, Run, SavedGame, SavedRun};
 use leptos::prelude::*;
 use leptos::web_sys::js_sys::Math;
 
 use crate::deal::{
-    LEVELS, News, Pool, Worker, catacombs, name, new_game, run_board, run_request, world_game,
+    LEVELS, News, Pool, Worker, catacombs, name, new_game, room_board, run_board, run_request,
+    world_game,
 };
+use crate::lobby::Lobby;
 use crate::map::{self, Map};
+use crate::net;
 use crate::run_start::RunStart;
 use crate::store;
 use crate::story::Story;
@@ -28,6 +32,8 @@ enum Screen {
     World(String, Option<Box<SavedGame>>),
     /// A run's current board, or `None` where a run is started.
     Run(Option<Box<SavedRun>>),
+    /// A room shared with a friend, or `None` where one is opened.
+    Friends(Option<String>),
 }
 
 /// A run's board that has been asked for.
@@ -49,9 +55,12 @@ impl Pending {
     }
 }
 
+/// Where the deployed room service answers.
+const ROOMS: &str = "/api/rooms";
+
 /// The seed and difficulty choose the first random board, unless the player
-/// left off somewhere. `worker` is the script that generates boards; without
-/// one the page generates them itself.
+/// left off somewhere or followed a link to a room. `worker` is the script that
+/// generates boards; without one the page generates them itself.
 #[component]
 pub fn App(
     seed: u64,
@@ -60,6 +69,12 @@ pub fn App(
     /// How many boards a new run has. Tests play short ones.
     #[prop(default = RUN_BOARDS)]
     run_length: u32,
+    /// Where rooms are served. Tests use a server of their own.
+    #[prop(default = ROOMS)]
+    api: &'static str,
+    /// The room a link led to.
+    #[prop(optional_no_strip)]
+    room: Option<String>,
 ) -> impl IntoView {
     let world = StoredValue::new(catacombs());
     let progress = RwSignal::new(store::progress());
@@ -86,6 +101,29 @@ pub fn App(
             }
         });
     };
+    // The board a room is waiting for, and the last one built.
+    let room_wanted = StoredValue::new(None::<String>);
+    let room_dealt = RwSignal::new(None::<(String, Puzzle)>);
+    let lay_room = move |request: String, board: Option<SavedGame>| {
+        room_wanted.set_value(None);
+        match board {
+            Some(board) => room_dealt.set(Some((request, board.puzzle))),
+            None => failed.set(true),
+        }
+    };
+    let deal_room = Callback::new(move |request: String| {
+        if worker.is_none() {
+            let board = room_board(&request);
+            lay_room(request, board);
+            return;
+        }
+        room_wanted.set_value(Some(request.clone()));
+        sender.with_value(|sender| {
+            if let Some(sender) = sender {
+                sender.ask_for(&request);
+            }
+        });
+    });
     let pending = RwSignal::new(None::<Pending>);
     // Puts the board a run was waiting for on the table.
     let lay = move |wanted: Pending, board: Option<SavedGame>| {
@@ -121,7 +159,7 @@ pub fn App(
         pending.set(Some(wanted));
         sender.with_value(|sender| {
             if let Some(sender) = sender {
-                sender.ask_run(&request);
+                sender.ask_for(&request);
             }
         });
     };
@@ -141,6 +179,7 @@ pub fn App(
         pool.update(Pool::leave);
         pending.set(None);
         store::save_place("run");
+        net::show_in_address(None);
         let next = saved
             .as_ref()
             .map(|saved| (saved.run.clone(), saved.puzzle.generator_version));
@@ -159,6 +198,7 @@ pub fn App(
         pool.update(Pool::leave);
         pending.set(None);
         store::save_place("map");
+        net::show_in_address(None);
         screen.set(Screen::Map);
     };
     // Opens a board of the world, if the player has got that far.
@@ -170,6 +210,7 @@ pub fn App(
         pool.update(Pool::leave);
         pending.set(None);
         store::save_place(&id);
+        net::show_in_address(None);
         // A save from before the world file changed is not this board.
         let mut saved = store::load(&store::world_board(&id)).filter(|saved| {
             world.with_value(|world| world.board(&id).is_some_and(|b| b.made(&saved.puzzle)))
@@ -188,7 +229,18 @@ pub fn App(
         screen.set(Screen::World(id, saved.map(Box::new)));
     };
 
-    let place = store::place();
+    // Goes to a room, or to where one is opened.
+    let show_friends = move |id: Option<String>| {
+        pool.update(Pool::leave);
+        pending.set(None);
+        store::save_place("friend");
+        screen.set(Screen::Friends(id));
+    };
+
+    let place = match room {
+        Some(_) => "friend".to_string(),
+        None => store::place(),
+    };
     if place.is_empty() {
         let restored = store::load(store::GAME);
         fresh.set_value(restored.is_none());
@@ -220,7 +272,14 @@ pub fn App(
                 if let Some(wanted) = pending.get_untracked() {
                     sender.with_value(|sender| {
                         if let Some(sender) = sender {
-                            sender.ask_run(&wanted.request());
+                            sender.ask_for(&wanted.request());
+                        }
+                    });
+                }
+                if let Some(request) = room_wanted.get_value() {
+                    sender.with_value(|sender| {
+                        if let Some(sender) = sender {
+                            sender.ask_for(&request);
                         }
                     });
                 }
@@ -250,6 +309,11 @@ pub fn App(
                     lay(wanted, Some(*board));
                 }
             }
+            News::Room(request, board) => {
+                if room_wanted.get_value().as_ref() == Some(&request) {
+                    lay_room(request, Some(*board));
+                }
+            }
             News::Failed => failed.set(true),
         });
         failed.set(started.is_none());
@@ -258,6 +322,7 @@ pub fn App(
     match place.as_str() {
         "" | "map" => {}
         "run" => show_run(store::run()),
+        "friend" => show_friends(room.or_else(store::room)),
         id => {
             open(id.to_string());
         }
@@ -265,6 +330,7 @@ pub fn App(
 
     let choose = move |level| {
         store::save_place("");
+        net::show_in_address(None);
         pending.set(None);
         if worker.is_none() {
             screen.set(Screen::Random(new_game(level, random_seed()).map(Box::new)));
@@ -291,11 +357,13 @@ pub fn App(
         })
     };
     let adventuring = move || screen.with(|s| matches!(s, Screen::Map | Screen::World(..)));
+    let together = move || screen.with(|s| matches!(s, Screen::Friends(_)));
     let running = move || screen.with(|s| matches!(s, Screen::Run(_)));
     let heading = move || {
         screen.with(|screen| match screen {
             Screen::Random(_) => current().map(|(seed, _)| format!("seed {seed}")),
-            Screen::Map => None,
+            // The room shows its own.
+            Screen::Map | Screen::Friends(_) => None,
             Screen::World(id, _) => {
                 Some(world.with_value(|world| format!("{}: {}", world.name, map::title(world, id))))
             }
@@ -388,6 +456,10 @@ pub fn App(
             let play = Play::Run(Box::new(run));
             view! { <PlayTable puzzle play started elapsed_ms run=actions/> }.into_any()
         }
+        Screen::Friends(id) => {
+            let on_leave = Callback::new(move |()| show_friends(None));
+            view! { <Lobby api id deal=deal_room dealt=room_dealt on_leave/> }.into_any()
+        }
     };
 
     view! {
@@ -434,6 +506,18 @@ pub fn App(
                         }
                     >
                         "Run"
+                    </button>
+                    <button
+                        type="button"
+                        class="friend"
+                        aria-pressed=move || together().to_string()
+                        on:click=move |_| {
+                            if !together() {
+                                show_friends(store::room());
+                            }
+                        }
+                    >
+                        "With a friend"
                     </button>
                     {move || {
                         earned

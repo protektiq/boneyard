@@ -118,6 +118,19 @@ pub fn open_run(length: u32, entries: &[(&str, String)]) -> (Element, JsValue, i
     (frame, inner, mounted)
 }
 
+/// Where `cargo run --example room_server` listens.
+pub const ROOMS: &str = "http://127.0.0.1:8787/api/rooms";
+
+/// A page at 360 px that talks to the local room service. `room` is the one a
+/// link named. Storage is left as it is.
+pub fn open_room(room: Option<String>) -> (Element, JsValue, impl Sized + use<>) {
+    let (frame, inner, body) = blank(360);
+    let mounted = leptos::mount::mount_to(body, move || {
+        view! { <App seed=1 difficulty=Difficulty::Easy api=ROOMS room/> }
+    });
+    (frame, inner, mounted)
+}
+
 fn mount(width: u32, difficulty: Difficulty, seed: u64) -> (Element, JsValue, impl Sized + use<>) {
     let (frame, inner, body) = blank(width);
     let mounted = leptos::mount::mount_to(body, move || view! { <App seed difficulty/> });

@@ -38,6 +38,24 @@ pub fn run_board(version: u32, seed: u64, number: u32) -> Option<SavedGame> {
     Some(entry.build().ok()?.saved())
 }
 
+/// What starts a request for a room's board, and the answer to it.
+const ROOM: &str = "room ";
+
+/// Asks for the board a room names.
+pub fn room_request(version: u32, level: Difficulty, seed: u64) -> String {
+    format!("{ROOM}{version} {} {seed}", name(level))
+}
+
+/// The board a room's request asks for.
+pub fn room_board(request: &str) -> Option<SavedGame> {
+    let mut parts = request.strip_prefix(ROOM)?.split(' ');
+    let version = parts.next()?.parse().ok()?;
+    let level = parts.next()?;
+    let level = LEVELS.into_iter().find(|&known| name(known) == level)?;
+    let seed = parts.next()?.parse().ok()?;
+    Some(SavedGame::new(generate(seed, level, version).ok()?))
+}
+
 /// Asks for a board.
 fn request(level: Difficulty, seed: u64) -> String {
     format!("{} {seed}", name(level))
@@ -74,6 +92,9 @@ fn answer(request: &str) -> Option<String> {
         let number = parts.next()?.parse().ok()?;
         let board = run_board(version, seed, number)?;
         return Some(format!("{request}\n{}", board.to_json()));
+    }
+    if request.starts_with(ROOM) {
+        return Some(format!("{request}\n{}", room_board(request)?.to_json()));
     }
     let (level, seed) = request.split_once(' ')?;
     let level = LEVELS.into_iter().find(|&known| name(known) == level)?;
@@ -128,6 +149,8 @@ pub enum News {
     World(String, Box<SavedGame>),
     /// A run's board, by the request for it.
     Run(String, Box<SavedGame>),
+    /// A room's board, by the request for it.
+    Room(String, Box<SavedGame>),
     /// The worker cannot be used.
     Failed,
 }
@@ -168,6 +191,7 @@ fn heard(text: &str) -> News {
         None => News::Board(board),
         Some(head) => match head.strip_prefix(WORLD) {
             Some(id) => News::World(id.to_string(), board),
+            None if head.starts_with(ROOM) => News::Room(head.to_string(), board),
             None => News::Run(head.to_string(), board),
         },
     }
@@ -196,7 +220,8 @@ impl Worker {
         post(&self.0, &request(level, seed));
     }
 
-    pub fn ask_run(&self, request: &str) {
+    /// Sends a request for a run's or a room's board.
+    pub fn ask_for(&self, request: &str) {
         post(&self.0, request);
     }
 
@@ -258,6 +283,24 @@ mod tests {
             run_board(GENERATOR_VERSION, 5, 2)
         );
         for bad in ["run ", "run 2 5", "run 2 5 0", "run 2 5 9", "run 1 5 1"] {
+            assert_eq!(answer(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_room_request_is_answered_with_that_board() {
+        let request = room_request(GENERATOR_VERSION, Difficulty::Medium, 9);
+        let text = answer(&request).expect("an answer");
+        let (head, json) = text.split_once('\n').expect("two parts");
+        assert_eq!(head, request);
+        assert_eq!(SavedGame::from_json(json), Ok(board(Difficulty::Medium, 9)));
+        assert!(matches!(heard(&text), News::Room(..)));
+        for bad in [
+            "room ",
+            "room 2 Easy",
+            "room 2 Fiendish 1",
+            "room 99 Easy 1",
+        ] {
             assert_eq!(answer(bad), None, "{bad}");
         }
     }

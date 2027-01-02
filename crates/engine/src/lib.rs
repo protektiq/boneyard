@@ -27,7 +27,9 @@ pub use generate::{Difficulty, GENERATOR_VERSION, GenerateError, Puzzle, generat
 pub use hint::Hint;
 pub use history::History;
 pub use json::{FORMAT_VERSION, JsonError};
-pub use room::{Move, ROOM_VERSION, Room, RoomError, RoomReply, RoomView, SEATS};
+pub use room::{
+    Move, NAME_LENGTH, ROOM_VERSION, Room, RoomError, RoomReply, RoomView, SEATS, nickname,
+};
 pub use run::{
     BuiltBoard, GAINED_LIFTS, Half, OFFERED, Outcome, POWERS, Power, PowerError, RUN_BOARDS,
     RUN_SAVE_VERSION, Run, RunBoard, RunEnd, RunError, STARTING_LIFTS, SavedRun, power_offer,

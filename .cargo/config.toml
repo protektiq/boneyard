@@ -6,3 +6,8 @@
 # wasm-bindgen in Cargo.lock.
 [target.wasm32-unknown-unknown]
 runner = "wasm-bindgen-test-runner"
+
+[env]
+# Seconds the runner gives one browser test file. The default of 20 is less
+# than the files that deal boards and wait for the clock need.
+WASM_BINDGEN_TEST_TIMEOUT = "90"

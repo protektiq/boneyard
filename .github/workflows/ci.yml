@@ -47,8 +47,13 @@ jobs:
         run: timeout 200 cargo test --locked --release -p engine --target wasm32-unknown-unknown --test speed
       - name: Build the site for the browser tests
         run: trunk build --release --offline=true --dist crates/web/site --public-url /site/ crates/web/index.html
+      - name: Build the local room server for the browser tests
+        run: cargo build --locked --example room_server
       - name: Test the page in Chrome
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --locked -p web --target wasm32-unknown-unknown
+        run: |
+          target/debug/examples/room_server &
+          curl --silent --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null http://127.0.0.1:8787/api/rooms
+          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --locked -p web --target wasm32-unknown-unknown
       - name: Build for WebAssembly
         run: cargo build --locked --release --target wasm32-unknown-unknown -p web
       - name: Check for vulnerable or yanked crates

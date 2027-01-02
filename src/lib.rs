@@ -9,7 +9,8 @@ use std::io::Read;
 use std::time::Duration;
 
 use engine::{
-    Cell, Difficulty, GENERATOR_VERSION, Move, Puzzle, Room, RoomError, RoomReply, generate,
+    Cell, Difficulty, GENERATOR_VERSION, Move, NAME_LENGTH, Puzzle, Room, RoomError, RoomReply,
+    generate, nickname,
 };
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use redis::{Client, IntoConnectionInfo, RedisError};
@@ -163,7 +164,7 @@ impl Service {
     pub async fn handle(&self, request: Request<'_>) -> Answer {
         let query = Query(request.query);
         let answer = match (request.method, query.get("action")) {
-            ("GET", _) => self.read(query).await,
+            ("GET", _) => self.read(query, request.token).await,
             ("POST", Some("create")) => self.create(query, request.address).await,
             ("POST", Some("join")) => self.join(query).await,
             ("POST", Some("update")) => self.update(query, request.token).await,
@@ -185,11 +186,15 @@ impl Service {
         Ok((room, text))
     }
 
-    async fn read(&self, query: Query<'_>) -> Result<Answer, Refused> {
+    /// A reader who sends a seat's token is also told which seat it holds.
+    async fn read(&self, query: Query<'_>, token: Option<&str>) -> Result<Answer, Refused> {
         let id = query.id()?;
         let held: Option<u64> = query.optional("version")?;
         let (room, _) = self.load(id).await?;
-        let mut reply = RoomReply::default();
+        let mut reply = RoomReply {
+            seat: token.and_then(|token| room.seat_of(token)),
+            ..RoomReply::default()
+        };
         if held == Some(room.version()) {
             reply.unchanged = true;
         } else {
@@ -210,6 +215,7 @@ impl Service {
         if !(1..=GENERATOR_VERSION).contains(&version) {
             return Err(refuse(400, "unknown generator version"));
         }
+        let name = query.name()?;
         // Counted before the board is built, which is the costly part.
         if self.store.count_create(address).await? > CREATES_PER_HOUR {
             return Err(refuse(429, "too many new rooms; try again later"));
@@ -217,7 +223,7 @@ impl Service {
         let puzzle: Puzzle =
             generate(seed, difficulty, version).map_err(|error| refuse(400, error))?;
         let (id, token) = (secret()?, secret()?);
-        let room = Room::new(puzzle, token.clone());
+        let room = Room::new(puzzle, token.clone(), &name).map_err(|error| refuse(400, error))?;
         if !self.store.insert(&id, &room.to_json()).await? {
             return Err(refuse(500, "could not make a room; try again"));
         }
@@ -233,12 +239,13 @@ impl Service {
 
     async fn join(&self, query: Query<'_>) -> Result<Answer, Refused> {
         let id = query.id()?;
+        let name = query.name()?;
         let token = secret()?;
         // A move made in the meantime is no reason to turn a player away.
         for _ in 0..4 {
             let (mut room, old) = self.load(id).await?;
             let seat = room
-                .join(token.clone())
+                .join(token.clone(), &name)
                 .map_err(|error| refusal(error, &room))?;
             if self.store.swap(id, &old, &room.to_json()).await? {
                 let reply = RoomReply {
@@ -279,6 +286,7 @@ fn refusal(error: RoomError, room: &Room) -> Refused {
     let status = match error {
         RoomError::Full | RoomError::Stale => 409,
         RoomError::NotSeated => 403,
+        RoomError::Name => 400,
         RoomError::Move(_) => 422,
     };
     let mut answer = refuse(status, error);
@@ -331,6 +339,23 @@ impl<'a> Query<'a> {
         self.get("id")
             .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .ok_or_else(|| refuse(400, "a room ID is needed"))
+    }
+
+    /// A nickname, sent as the hexadecimal of its UTF-8 bytes.
+    fn name(self) -> Result<String, Refused> {
+        let bad = || refuse(400, RoomError::Name);
+        let hex = self.get("name").ok_or_else(bad)?.as_bytes();
+        // No character is longer than four bytes.
+        if hex.len() > NAME_LENGTH * 8 || hex.len() % 2 != 0 {
+            return Err(bad());
+        }
+        let digit = |byte: u8| char::from(byte).to_digit(16);
+        let bytes = (hex.as_chunks::<2>().0.iter())
+            .map(|&[high, low]| u8::try_from(digit(high)? * 16 + digit(low)?).ok())
+            .collect::<Option<Vec<u8>>>()
+            .ok_or_else(bad)?;
+        let text = String::from_utf8(bytes).map_err(|_| bad())?;
+        nickname(&text).map_err(|_| bad())
     }
 
     fn mv(self) -> Result<Move, Refused> {

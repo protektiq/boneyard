@@ -19,6 +19,15 @@ mod run;
 pub use play::Play;
 pub use run::RunActions;
 
+/// A board shared with a friend.
+#[derive(Clone, Copy)]
+pub struct Shared {
+    /// The game as the room has it, with this player's unanswered moves.
+    pub game: RwSignal<Option<Game>>,
+    /// Told each move this player makes.
+    pub on_move: Callback<engine::Move>,
+}
+
 use hinting::{HintButton, HintPanel, Shown};
 use play::{Made, Move};
 use run::{Choice, Outcome, Powers, RunBar};
@@ -81,6 +90,8 @@ struct Table {
     /// The storage key a board of its own is kept under. A run has one key.
     slot: StoredValue<String>,
     on_solved: Callback<()>,
+    /// Where moves on a shared board are sent.
+    sent: Option<Callback<engine::Move>>,
     puzzle: StoredValue<Puzzle>,
     play: RwSignal<Play>,
     /// The run's power that is waiting to be told what to act on.
@@ -153,6 +164,8 @@ impl Table {
                 started,
                 elapsed_ms: elapsed,
             }),
+            // The room keeps a shared board.
+            Play::Shared(_) => {}
         }
     }
 
@@ -201,6 +214,9 @@ impl Table {
         self.sync();
         self.save();
         self.report();
+        if let Some(sent) = self.sent {
+            sent.run(step.of(index));
+        }
         leptos::task::spawn_local(async move {
             leptos::task::tick().await;
             if let Some(button) = self.button(index) {
@@ -208,6 +224,34 @@ impl Table {
                 let _ = button.focus();
             }
         });
+    }
+
+    /// Shows a shared board as the room now has it.
+    fn take_in(self, next: Game) {
+        let now = self.play.get_untracked();
+        let now = now.game();
+        if *now == next {
+            return;
+        }
+        let changed: Vec<usize> = (0..next.dominoes().len())
+            .filter(|&index| {
+                (now.placement(index), now.facing(index))
+                    != (next.placement(index), next.facing(index))
+            })
+            .collect();
+        // A domino moved from under a pointer gets a new button, which would
+        // never be told that the pointer lifted.
+        if let Some(held) = self.drag.get_untracked()
+            && changed.contains(&held.index)
+        {
+            self.drag.set(None);
+        }
+        let next = Play::Shared(next);
+        if let Some(&index) = changed.first() {
+            self.said.set(label(&next, index));
+        }
+        self.hint.set(None);
+        self.play.set(next);
     }
 
     /// Says so if the board is solved.
@@ -266,6 +310,10 @@ impl Table {
             let game = play.game();
             let statuses = game.statuses();
             if game.is_solved() {
+                // Two clocks would disagree, so a shared board has none.
+                if self.sent.is_some() {
+                    return "Solved. Every region checks out.".to_string();
+                }
                 let time = clock::text(self.elapsed.get());
                 return format!("Solved in {time}. Every region checks out.");
             }
@@ -535,6 +583,9 @@ pub fn PlayTable(
     /// Given when the board is one of a run's.
     #[prop(optional)]
     run: Option<RunActions>,
+    /// Given when the board is shared with a friend.
+    #[prop(optional)]
+    shared: Option<Shared>,
 ) -> impl IntoView {
     let game = play.game();
     let board = game.board().clone();
@@ -552,6 +603,7 @@ pub fn PlayTable(
     let table = Table {
         slot: StoredValue::new(kept_as),
         on_solved: on_solved.unwrap_or_else(|| Callback::new(|()| {})),
+        sent: shared.map(|shared| shared.on_move),
         puzzle: StoredValue::new(puzzle),
         play: RwSignal::new(play),
         armed: RwSignal::new(None),
@@ -572,6 +624,13 @@ pub fn PlayTable(
     // The page may have closed between the last move and noting it.
     table.report();
     table.watch_clock();
+    if let Some(shared) = shared {
+        Effect::new(move || {
+            if let Some(next) = shared.game.get() {
+                table.take_in(next);
+            }
+        });
+    }
     // Leaving for another board keeps the time up to now.
     on_cleanup(move || {
         table.sync();
@@ -745,11 +804,19 @@ pub fn PlayTable(
 
     view! {
         <div class="controls">
-            <p class="readout timer" role="timer" aria-label="Elapsed time">
-                {move || clock::text(table.elapsed.get())}
-            </p>
+            {shared
+                .is_none()
+                .then(|| {
+                    view! {
+                        <p class="readout timer" role="timer" aria-label="Elapsed time">
+                            {move || clock::text(table.elapsed.get())}
+                        </p>
+                    }
+                })}
             {match run {
                 Some(_) => view! { <RunBar table/> }.into_any(),
+                // Neither player can take back the other's moves at a stroke.
+                None if shared.is_some() => ().into_any(),
                 None => {
                     // Marked rather than disabled, so a button keeps focus
                     // when it has nothing left to do.

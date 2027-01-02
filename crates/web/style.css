@@ -821,6 +821,52 @@ select {
   min-width: 0;
 }
 
+/* A room shared with a friend: a panel like the run's. */
+.lobby form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.lobby label {
+  flex-basis: 100%;
+}
+
+.lobby input {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+
+.players {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+
+.share {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.invite {
+  flex-basis: 100%;
+  font: 13px var(--mono);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.lobby .readout,
+.lobby .notice {
+  margin: 0 8px 10px;
+}
+
+.lobby .notice:empty {
+  margin: 0;
+}
+
 .choice .offer {
   display: block;
   width: 100%;
