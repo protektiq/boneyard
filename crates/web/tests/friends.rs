@@ -9,7 +9,10 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use engine::{Cell, Difficulty, GENERATOR_VERSION, Puzzle, generate, owner};
+use engine::{
+    Cell, Difficulty, Direction, GENERATOR_VERSION, Game, Placement, Puzzle, RegionStatus,
+    generate, owner,
+};
 use leptos::wasm_bindgen::closure::Closure;
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::Element;
@@ -17,7 +20,7 @@ use leptos::web_sys::js_sys::{self, Date};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
 mod common;
-use common::{all, call, get, number, open_room, rect, sleep, storage};
+use common::{all, call, get, number, open_ghost, open_room, rect, sleep, storage};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
@@ -131,38 +134,49 @@ async fn drag(document: &JsValue, domino: usize, cells: [Cell; 2]) {
     }
 }
 
-/// Lays this player's share of the generator's solution, turning each domino in
-/// the tray first. With no seat, lays all of it, as a racer does.
+/// Which domino of the tray a placement of the solution uses, and which of
+/// its cells takes the first half.
+fn domino_for(puzzle: &Puzzle, placed: &Placement) -> (usize, [Cell; 2]) {
+    let [(a, x), (b, y)] = placed.halves();
+    let domino = (puzzle.dominoes.iter())
+        .position(|d| (d.first(), d.second()) == (x, y) || (d.first(), d.second()) == (y, x))
+        .expect("in the tray");
+    if puzzle.dominoes[domino].first() == x {
+        (domino, [a, b])
+    } else {
+        (domino, [b, a])
+    }
+}
+
+/// Lays one domino of the solution, turning it in the tray first.
+async fn lay_solution(document: &JsValue, puzzle: &Puzzle, placed: &Placement) {
+    let (domino, [first, second]) = domino_for(puzzle, placed);
+    let turns = if second.col > first.col {
+        0
+    } else if second.row > first.row {
+        1
+    } else if second.col < first.col {
+        2
+    } else {
+        3
+    };
+    let selector = format!("button.bone[data-domino='{domino}']");
+    for _ in 0..turns {
+        // A click with no count, as Enter makes.
+        click(document, &selector);
+        leptos::task::tick().await;
+    }
+    drag(document, domino, [first, second]).await;
+}
+
+/// Lays this player's share of the generator's solution. With no seat, lays
+/// all of it, as a racer does.
 async fn lay_share(document: &JsValue, puzzle: &Puzzle, seat: Option<usize>) {
     for placed in &puzzle.solution {
-        let [(a, x), (b, y)] = placed.halves();
-        let domino = (puzzle.dominoes.iter())
-            .position(|d| (d.first(), d.second()) == (x, y) || (d.first(), d.second()) == (y, x))
-            .expect("in the tray");
-        if seat.is_some_and(|seat| owner(domino) != seat) {
-            continue;
+        let (domino, _) = domino_for(puzzle, placed);
+        if seat.is_none_or(|seat| owner(domino) == seat) {
+            lay_solution(document, puzzle, placed).await;
         }
-        let (first, second) = if puzzle.dominoes[domino].first() == x {
-            (a, b)
-        } else {
-            (b, a)
-        };
-        let turns = if second.col > first.col {
-            0
-        } else if second.row > first.row {
-            1
-        } else if second.col < first.col {
-            2
-        } else {
-            3
-        };
-        let selector = format!("button.bone[data-domino='{domino}']");
-        for _ in 0..turns {
-            // A click with no count, as Enter makes.
-            click(document, &selector);
-            leptos::task::tick().await;
-        }
-        drag(document, domino, [first, second]).await;
     }
 }
 
@@ -479,4 +493,113 @@ async fn a_race_counts_down_is_judged_and_is_rematched() {
     assert_eq!(raced_board(&ann.page), raced_board(&bo.page));
     ann.leave();
     bo.leave();
+}
+
+/// Notes each new number of regions a ghost is shown to have completed, and
+/// when it was first shown, until it has done them all.
+async fn watch_ghost(page: &JsValue, from: f64, regions: usize) -> Vec<(usize, f64)> {
+    let mut seen = vec![(0, 0.0)];
+    while seen.last().map(|&(met, _)| met) != Some(regions) {
+        assert!(Date::now() - from < 20_000.0, "the ghost stopped: {seen:?}");
+        let line = text(page, ".rival");
+        let met = line
+            .strip_prefix("Ann's ghost: ")
+            .and_then(|rest| rest.split(' ').next()?.parse().ok());
+        if let Some(met) = met
+            && seen.last().map(|&(last, _)| last) != Some(met)
+        {
+            seen.push((met, Date::now() - from));
+        }
+        sleep(20).await;
+    }
+    seen
+}
+
+#[wasm_bindgen_test]
+async fn a_ghost_replays_at_its_original_pace() {
+    call(&storage(), "clear", &[]);
+    let ann = Player::arrive(None);
+    click(&ann.page, "button.friend");
+    wait_for(&ann.page, "input.nickname").await;
+    fill(&ann.page, "input.nickname", "Ann");
+    choose(&ann.page, "#room-kind", "solo");
+    click(&ann.page, "button.open-room");
+    wait_for(&ann.page, ".board").await;
+    let from = Date::now();
+    assert!(all(&ann.page, ".invite").is_empty(), "nothing to send yet");
+    let puzzle = raced_board(&ann.page);
+    let regions = puzzle.board.regions().len();
+
+    // Ann takes a while over each domino, and what that completes is noted.
+    let mut game = Game::new(puzzle.board.clone(), puzzle.dominoes.clone());
+    let mut made = vec![(0, 0.0)];
+    for placed in &puzzle.solution {
+        sleep(900).await;
+        lay_solution(&ann.page, &puzzle, placed).await;
+        let (domino, [first, second]) = domino_for(&puzzle, placed);
+        while game.facing(domino) != Some(facing(first, second)) {
+            game.rotate(domino).expect("in the tray");
+        }
+        game.place(domino, first).expect("its place");
+        let met = (game.statuses().iter())
+            .filter(|&&status| status == RegionStatus::Met)
+            .count();
+        if made.last().map(|&(last, _)| last) != Some(met) {
+            made.push((met, Date::now() - from));
+        }
+    }
+    until(&ann.page, "Ann's time", |page| {
+        text(page, ".result-line").starts_with("Solved in ")
+    })
+    .await;
+    let link = text(&ann.page, ".invite");
+    let (_, id) = link.split_once("?ghost=").expect("a link to the ghost");
+    let id = id.to_string();
+    ann.leave();
+    call(&storage(), "clear", &[]);
+
+    let (frame, page, mounted) = open_ghost(id);
+    wait_for(&page, "button.challenge").await;
+    assert!(text(&page, ".lobby").contains("Ann solved an Easy board in "));
+    assert!(all(&page, ".board").is_empty());
+    fill(&page, "input.nickname", "Bo");
+    click(&page, "button.challenge");
+    wait_for(&page, ".board").await;
+    let seen = watch_ghost(&page, Date::now(), regions).await;
+
+    // Each step comes when Ann's did. A page looks at its clock four times a
+    // second, and a move takes a moment to reach the server.
+    let steps = |list: &[(usize, f64)]| list.iter().map(|&(met, _)| met).collect::<Vec<_>>();
+    assert_eq!(steps(&seen), steps(&made));
+    for (&(met, then), &(_, now)) in made.iter().zip(&seen) {
+        assert!(
+            (now - then).abs() < 700.0,
+            "{met}: {then} ms, then {now} ms"
+        );
+    }
+
+    // Bo finishes after the ghost, and gets a link of their own.
+    lay_share(&page, &puzzle, None).await;
+    until(&page, "the result", |page| {
+        text(page, ".result-line").starts_with("Ann's ghost won: ")
+    })
+    .await;
+    assert!(text(&page, ".invite").contains("?ghost="));
+    let wide = number(&get(&page, "documentElement"), "scrollWidth");
+    assert!(wide <= 360.0, "{wide} px");
+    drop(mounted);
+    frame.remove();
+}
+
+/// Which way a domino faces with its halves on these cells.
+fn facing(first: Cell, second: Cell) -> Direction {
+    if second.col > first.col {
+        Direction::Right
+    } else if second.row > first.row {
+        Direction::Down
+    } else if second.col < first.col {
+        Direction::Left
+    } else {
+        Direction::Up
+    }
 }

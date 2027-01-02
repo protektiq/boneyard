@@ -11,7 +11,7 @@ use crate::save::{PieceData, PuzzleData, hidden, pieces, read, set_out, write};
 use crate::{Cell, Difficulty, FogBoard, Game, JsonError, MoveError, Puzzle, RegionStatus};
 
 /// The version written into every stored room.
-pub const ROOM_VERSION: u32 = 4;
+pub const ROOM_VERSION: u32 = 5;
 
 /// The most players in a room.
 pub const SEATS: usize = 2;
@@ -107,6 +107,133 @@ pub struct Winner {
     pub ms: u64,
 }
 
+/// The version written into every stored ghost.
+pub const GHOST_VERSION: u32 = 1;
+
+/// The most progress changes one attempt keeps, so that a domino put down and
+/// taken up for ever does not grow a room without end.
+const MOST_CHANGES: usize = 500;
+
+/// How many regions were complete from some time after the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    pub ms: u64,
+    pub met: usize,
+}
+
+/// A finished attempt at a random board, kept to be raced against: who made
+/// it, on what board, and the progress it made and when. It holds no dominoes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ghost {
+    pub name: String,
+    pub difficulty: Difficulty,
+    pub generator_version: u32,
+    pub seed: u64,
+    /// In order of time. The last is the solving one.
+    pub changes: Vec<Change>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GhostData {
+    version: u32,
+    ghost: Ghost,
+}
+
+impl Ghost {
+    /// How long the attempt took.
+    pub fn ms(&self) -> u64 {
+        self.changes.last().map_or(0, |change| change.ms)
+    }
+
+    /// How many regions were complete this long after the start.
+    pub fn met_at(&self, ms: u64) -> usize {
+        let past = self.changes.iter().take_while(|change| change.ms <= ms);
+        past.last().map_or(0, |change| change.met)
+    }
+
+    /// What someone following a link is told before they race: the board is
+    /// not named.
+    pub fn card(&self) -> GhostCard {
+        GhostCard {
+            name: self.name.clone(),
+            difficulty: self.difficulty,
+            ms: self.ms(),
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        write(&GhostData {
+            version: GHOST_VERSION,
+            ghost: self.clone(),
+        })
+    }
+
+    pub fn from_json(text: &str) -> Result<Ghost, JsonError> {
+        let ghost = read::<GhostData>(text, GHOST_VERSION)?.ghost;
+        if !ghost.is_sound() {
+            return Err(JsonError::Damaged("the ghost is wrong"));
+        }
+        Ok(ghost)
+    }
+
+    fn is_sound(&self) -> bool {
+        nickname(&self.name).as_ref() == Ok(&self.name)
+            && !self.changes.is_empty()
+            && in_order(&self.changes)
+    }
+
+    /// Whether the attempt was made on this board.
+    fn was_on(&self, puzzle: &Puzzle) -> bool {
+        (self.seed, self.difficulty, self.generator_version)
+            == (puzzle.seed, puzzle.difficulty, puzzle.generator_version)
+    }
+}
+
+fn in_order(changes: &[Change]) -> bool {
+    changes.len() <= MOST_CHANGES && changes.is_sorted_by_key(|change| change.ms)
+}
+
+/// A ghost as a link to it describes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GhostCard {
+    pub name: String,
+    pub difficulty: Difficulty,
+    pub ms: u64,
+}
+
+/// What an attempt made alone keeps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Solo {
+    /// The attempt being raced, if one is.
+    against: Option<Ghost>,
+    /// The progress made so far.
+    trail: Vec<Change>,
+}
+
+impl Solo {
+    /// Notes the progress a move has left, if it has changed.
+    fn note(&mut self, game: &Game, ms: u64) {
+        let met = completed(game);
+        if self.trail.last().map_or(0, |change| change.met) == met {
+            return;
+        }
+        // A full trail forgets its latest, never its first or the newest.
+        self.trail.truncate(MOST_CHANGES - 1);
+        self.trail.push(Change { ms, met });
+    }
+}
+
+/// How many regions a board has complete.
+fn completed(game: &Game) -> usize {
+    (game.statuses().iter())
+        .filter(|&&status| status == RegionStatus::Met)
+        .count()
+}
+
 /// What a race keeps beside its boards.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,6 +246,8 @@ struct Race {
     /// The room's version when each seat's board last changed.
     changed: [u64; SEATS],
     winner: Option<Winner>,
+    /// Given when the race has one seat.
+    solo: Option<Solo>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,8 +314,54 @@ impl Room {
             starts_at: None,
             changed: [1; SEATS],
             winner: None,
+            solo: None,
         });
         Ok(room)
+    }
+
+    /// A race run alone, counting down from `now`: against the ghost of an
+    /// attempt on the same board, or only against the clock. Solving it makes
+    /// a ghost of it.
+    pub fn solo(
+        puzzle: Puzzle,
+        token: String,
+        name: &str,
+        against: Option<Ghost>,
+        now: u64,
+    ) -> Result<Room, RoomError> {
+        if against.as_ref().is_some_and(|ghost| !ghost.was_on(&puzzle)) {
+            return Err(RoomError::OtherBoard);
+        }
+        let mut room = Room::new(puzzle, token, name)?;
+        room.race = Some(Race {
+            round: 1,
+            starts_at: Some(now.saturating_add(COUNTDOWN_MS)),
+            changed: [1; SEATS],
+            winner: None,
+            solo: Some(Solo {
+                against,
+                trail: Vec::new(),
+            }),
+        });
+        Ok(room)
+    }
+
+    /// The finished attempt of a room run alone, once it is solved.
+    pub fn ghost(&self) -> Option<Ghost> {
+        let race = self.race.as_ref()?;
+        let solo = race.solo.as_ref()?;
+        race.winner?;
+        Some(Ghost {
+            name: self.names[0].clone(),
+            difficulty: self.puzzle.difficulty,
+            generator_version: self.puzzle.generator_version,
+            seed: self.puzzle.seed,
+            changes: solo.trail.clone(),
+        })
+    }
+
+    fn is_alone(&self) -> bool {
+        self.race.as_ref().is_some_and(|race| race.solo.is_some())
     }
 
     /// [`Room::new`] on a world's board, in its fog. `id` is the board's.
@@ -213,7 +388,8 @@ impl Room {
     }
 
     fn board_of(&self, seat: usize) -> usize {
-        if self.race.is_some() { seat % SEATS } else { 0 }
+        // A shared board, and an attempt made alone, have only one.
+        seat % self.games.len()
     }
 
     pub fn is_race(&self) -> bool {
@@ -233,7 +409,7 @@ impl Room {
     /// Seats another player, and returns the seat. In a race, filling the last
     /// seat starts the countdown from `now`.
     pub fn join(&mut self, token: String, name: &str, now: u64) -> Result<usize, RoomError> {
-        if self.seats.len() >= SEATS {
+        if self.seats.len() >= SEATS || self.is_alone() {
             return Err(RoomError::Full);
         }
         self.names.push(nickname(name)?);
@@ -298,13 +474,14 @@ impl Room {
         self.version += 1;
         if let Some(race) = &mut self.race {
             race.changed[seat] = self.version;
-            if let Some(start) = race.starts_at
-                && next.is_solved()
-            {
-                race.winner = Some(Winner {
-                    seat,
-                    ms: now.saturating_sub(start),
-                });
+            if let Some(start) = race.starts_at {
+                let ms = now.saturating_sub(start);
+                if let Some(solo) = &mut race.solo {
+                    solo.note(&next, ms);
+                }
+                if next.is_solved() {
+                    race.winner = Some(Winner { seat, ms });
+                }
             }
         }
         self.games[board] = next;
@@ -324,7 +501,8 @@ impl Room {
         if self.seat_of(token).is_none() {
             return Err(RoomError::NotSeated);
         }
-        let Some(race) = &mut self.race else {
+        // A new board for one player would be a new attempt, in a new room.
+        let Some(race) = self.race.as_mut().filter(|race| race.solo.is_none()) else {
             return Err(RoomError::NotRace);
         };
         if round != race.round {
@@ -339,6 +517,7 @@ impl Room {
             starts_at: Some(now.saturating_add(COUNTDOWN_MS)),
             changed: [self.version; SEATS],
             winner: None,
+            solo: None,
         };
         let game = Game::new(puzzle.board.clone(), puzzle.dominoes.clone());
         self.games = vec![game; SEATS];
@@ -378,21 +557,20 @@ impl Room {
     /// What the player in `seat` is told at `now`: no tokens and no solution.
     /// A racer sees their own board and how many regions the other has
     /// completed, and never where the other's dominoes are. Until both are
-    /// seated a race does not name its board.
+    /// seated a race does not name its board. A ghost's progress is given
+    /// whole, for the page to replay against its own clock.
     pub fn view(&self, seat: Option<usize>, now: u64) -> RoomView {
         let race = self.race.as_ref().map(|race| {
-            let met = |seat: usize| {
-                let statuses = self.games[(seat + 1) % SEATS].statuses();
-                statuses
-                    .iter()
-                    .filter(|&&status| status == RegionStatus::Met)
-                    .count()
-            };
+            let met = |seat: usize| completed(&self.games[(seat + 1) % SEATS]);
+            let solo = race.solo.as_ref();
             RaceView {
                 round: race.round,
                 starts_in_ms: race.starts_at.map(|start| start.saturating_sub(now)),
-                their_met: seat.map_or(0, met),
+                their_met: seat.filter(|_| solo.is_none()).map_or(0, met),
                 winner: race.winner,
+                alone: solo.is_some(),
+                ran_ms: race.starts_at.map_or(0, |start| now.saturating_sub(start)),
+                ghost: seat.and(solo).and_then(|solo| solo.against.clone()),
             }
         });
         let hidden_board = race
@@ -452,7 +630,8 @@ impl Room {
             return Err(JsonError::Damaged("the seats are wrong"));
         }
         let puzzle = data.puzzle.puzzle()?;
-        if data.boards.len() != data.race.as_ref().map_or(1, |_| SEATS) {
+        let both = data.race.as_ref().is_some_and(|race| race.solo.is_none());
+        if data.boards.len() != if both { SEATS } else { 1 } {
             return Err(JsonError::Damaged("the boards are wrong"));
         }
         let games = data
@@ -469,7 +648,22 @@ impl Room {
             .collect::<Result<Vec<_>, _>>()?;
         let fair = |race: &Race| {
             race.round > 0
-                && race.starts_at.is_some() == (data.seats.len() == SEATS)
+                && match &race.solo {
+                    None => race.starts_at.is_some() == (data.seats.len() == SEATS),
+                    Some(solo) => {
+                        race.starts_at.is_some()
+                            && data.seats.len() == 1
+                            && race.round == 1
+                            && in_order(&solo.trail)
+                            && solo
+                                .against
+                                .as_ref()
+                                .is_none_or(|ghost| ghost.is_sound() && ghost.was_on(&puzzle))
+                            && race.winner.is_none_or(|winner| {
+                                solo.trail.last().map(|change| change.ms) == Some(winner.ms)
+                            })
+                    }
+                }
                 && race.changed.iter().all(|&at| at <= data.revision)
                 && race
                     .winner
@@ -539,8 +733,18 @@ pub struct RaceView {
     pub starts_in_ms: Option<u64>,
     /// How many regions the other player has completed.
     pub their_met: usize,
+    /// In a race run alone, this is the player's own finish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub winner: Option<Winner>,
+    /// Whether the race has only one seat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
+    /// How long since the start, so that a reload picks the clock up.
+    #[serde(default)]
+    pub ran_ms: u64,
+    /// The attempt being raced, if one is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghost: Option<Ghost>,
 }
 
 impl RoomView {
@@ -573,6 +777,9 @@ pub struct RoomReply {
     pub seat: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomView>,
+    /// What a link to a ghost leads to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghost: Option<GhostCard>,
     /// The room is still at the version the reader has.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unchanged: bool,
@@ -608,6 +815,8 @@ pub enum RoomError {
     /// A rematch asked of a shared room.
     NotRace,
     NoPings,
+    /// A ghost of an attempt on some other board.
+    OtherBoard,
     Move(MoveError),
 }
 
@@ -625,6 +834,7 @@ impl fmt::Display for RoomError {
             RoomError::Round => write!(f, "that race has already been rematched"),
             RoomError::NotRace => write!(f, "only a race can be rematched"),
             RoomError::NoPings => write!(f, "racers send no pings"),
+            RoomError::OtherBoard => write!(f, "that ghost raced another board"),
             RoomError::Move(error) => write!(f, "{error}"),
         }
     }

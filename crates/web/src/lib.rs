@@ -17,7 +17,7 @@ mod table;
 
 pub use app::{App, random_seed};
 pub use deal::serve;
-pub use net::linked_room;
+pub use net::{linked_ghost, linked_room};
 pub use play::arrow_target;
 
 /// The stylesheet Trunk links into the page, for tests that build their own.

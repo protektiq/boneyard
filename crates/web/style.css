@@ -944,6 +944,11 @@ select {
   margin: 0;
 }
 
+.lobby .ran {
+  text-align: center;
+  font-size: 24px;
+}
+
 .lobby .rival {
   font-size: 15px;
 }

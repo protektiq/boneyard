@@ -1,8 +1,8 @@
 //! A shared game: seats, versions, and moves.
 
 use engine::{
-    COUNTDOWN_MS, Cell, Difficulty, GENERATOR_VERSION, JsonError, Move, MoveError, Ping, Pinged,
-    Puzzle, Room, RoomError, SEATS, World, generate, nickname, owner,
+    COUNTDOWN_MS, Cell, Change, Difficulty, GENERATOR_VERSION, Ghost, JsonError, Move, MoveError,
+    Ping, Pinged, Puzzle, RegionStatus, Room, RoomError, SEATS, World, generate, nickname, owner,
 };
 
 fn puzzle() -> Puzzle {
@@ -264,7 +264,7 @@ fn damaged_room_text_is_an_error() {
     for bad in ["", "[]", "{}", &text[..text.len() / 2]] {
         assert!(Room::from_json(bad).is_err(), "{bad}");
     }
-    let newer = text.replacen("\"version\":4", "\"version\":9", 1);
+    let newer = text.replacen("\"version\":5", "\"version\":9", 1);
     assert_eq!(Room::from_json(&newer), Err(JsonError::Version(9)));
     let crowded = text.replace("[\"ann\"]", "[\"ann\",\"bob\",\"cat\"]");
     assert!(Room::from_json(&crowded).is_err());
@@ -467,4 +467,148 @@ fn a_stored_race_reads_back_the_same() {
     let wrong = text.replace("\"seat\":0", "\"seat\":1");
     assert_ne!(wrong, text);
     assert!(Room::from_json(&wrong).is_err());
+}
+
+/// A solo attempt made at `JOINED`, so under way at `START`.
+fn alone(against: Option<Ghost>) -> Room {
+    Room::solo(puzzle(), "ann".into(), "Ann", against, JOINED).unwrap()
+}
+
+/// Solves a solo room, one move each second, and returns what was completed
+/// when.
+fn timed_solve(room: &mut Room) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let mut last = 0;
+    for (second, mv) in (1..).zip(solving_moves(&puzzle())) {
+        race_moves(room, "ann", &[mv], START + second * 1_000);
+        let met = (room.game(0).statuses().iter())
+            .filter(|&&status| status == RegionStatus::Met)
+            .count();
+        if met != last {
+            changes.push(Change {
+                ms: second * 1_000,
+                met,
+            });
+            last = met;
+        }
+    }
+    changes
+}
+
+fn ghost() -> Ghost {
+    let mut room = alone(None);
+    timed_solve(&mut room);
+    room.ghost().unwrap()
+}
+
+#[test]
+fn a_solo_attempt_counts_down_at_once_and_takes_no_one_else() {
+    let mut room = alone(None);
+    let view = room.view(Some(0), JOINED);
+    assert_eq!(view.seed, Some(7));
+    let race = view.race.unwrap();
+    assert!(race.alone);
+    assert_eq!(race.starts_in_ms, Some(COUNTDOWN_MS));
+    assert_eq!(race.ran_ms, 0);
+    assert_eq!(room.join("bob".into(), "Bo", JOINED), Err(RoomError::Full));
+    let turn = Move::Rotate { domino: 0 };
+    assert_eq!(
+        room.apply("ann", 1, turn, START - 1),
+        Err(RoomError::NotStarted)
+    );
+    // A page that reloads is told how long the clock has run.
+    let later = room.view(Some(0), START + 2_500).race.unwrap();
+    assert_eq!((later.starts_in_ms, later.ran_ms), (Some(0), 2_500));
+}
+
+#[test]
+fn a_finished_attempt_is_a_list_of_timed_progress_changes() {
+    let mut room = alone(None);
+    assert_eq!(room.ghost(), None);
+    let changes = timed_solve(&mut room);
+    let ghost = room.ghost().unwrap();
+    assert_eq!(ghost.changes, changes);
+    assert_eq!(ghost.name, "Ann");
+    assert_eq!(
+        (ghost.seed, ghost.difficulty, ghost.generator_version),
+        (7, Difficulty::Easy, GENERATOR_VERSION)
+    );
+    let won = room.view(Some(0), START).race.unwrap().winner.unwrap();
+    assert_eq!(ghost.ms(), won.ms);
+    let regions = puzzle().board.regions().len();
+    assert_eq!(ghost.changes.last().unwrap().met, regions);
+    // A live race leaves none.
+    let mut raced = racing();
+    race_moves(&mut raced, "ann", &solving_moves(&puzzle()), START);
+    assert_eq!(raced.ghost(), None);
+    let next = generate(8, Difficulty::Easy, GENERATOR_VERSION).unwrap();
+    assert_eq!(room.rematch("ann", 1, next, START), Err(RoomError::NotRace));
+}
+
+#[test]
+fn a_ghost_replays_at_its_original_pace() {
+    let ghost = ghost();
+    assert_eq!(ghost.met_at(0), 0);
+    let mut held = 0;
+    for change in &ghost.changes {
+        assert_eq!(ghost.met_at(change.ms - 1), held, "not early");
+        assert_eq!(ghost.met_at(change.ms), change.met, "not late");
+        held = change.met;
+    }
+    assert_eq!(ghost.met_at(u64::MAX), held);
+}
+
+#[test]
+fn a_ghost_of_endless_dithering_stays_small() {
+    let mut room = alone(None);
+    let moves = solving_moves(&puzzle());
+    let placing = moves
+        .iter()
+        .position(|mv| matches!(mv, Move::Place { .. }))
+        .unwrap();
+    race_moves(&mut room, "ann", &moves[..placing], START);
+    let domino = domino_of(moves[placing]);
+    // Each placing and lifting may complete a region and undo it.
+    for turn in 0..700 {
+        race_moves(&mut room, "ann", &[moves[placing]], START + turn);
+        race_moves(&mut room, "ann", &[Move::Remove { domino }], START + turn);
+    }
+    assert!(room.to_json().len() < 40_000);
+    assert_eq!(Room::from_json(&room.to_json()), Ok(room));
+}
+
+#[test]
+fn a_ghost_is_raced_on_its_own_board() {
+    let ghost = ghost();
+    let mut room = Room::solo(puzzle(), "bob".into(), "Bo", Some(ghost.clone()), JOINED).unwrap();
+    let race = room.view(Some(0), JOINED).race.unwrap();
+    assert_eq!(race.ghost.as_ref(), Some(&ghost));
+    // The challenger's own attempt can be raced in turn.
+    race_moves(&mut room, "bob", &solving_moves(&puzzle()), START + 7);
+    assert_eq!(room.ghost().unwrap().name, "Bo");
+    assert_eq!(room.ghost().unwrap().ms(), 7);
+    let other = generate(8, Difficulty::Easy, GENERATOR_VERSION).unwrap();
+    let wrong = Room::solo(other, "bob".into(), "Bo", Some(ghost), JOINED);
+    assert_eq!(wrong, Err(RoomError::OtherBoard));
+}
+
+#[test]
+fn a_stored_ghost_and_solo_room_read_back_the_same() {
+    let ghost = ghost();
+    assert_eq!(Ghost::from_json(&ghost.to_json()), Ok(ghost.clone()));
+    let mut room = alone(Some(ghost.clone()));
+    assert_eq!(Room::from_json(&room.to_json()), Ok(room.clone()));
+    timed_solve(&mut room);
+    assert_eq!(Room::from_json(&room.to_json()), Ok(room));
+    let text = ghost.to_json();
+    for (from, to) in [
+        ("\"version\":1", "\"version\":9"),
+        ("\"name\":\"Ann\"", "\"name\":\"\""),
+        ("\"changes\":[", "\"changes\":[{\"ms\":99999999,\"met\":1},"),
+    ] {
+        let damaged = text.replace(from, to);
+        assert_ne!(damaged, text);
+        assert!(Ghost::from_json(&damaged).is_err(), "{to}");
+    }
+    assert!(Ghost::from_json("[]").is_err());
 }

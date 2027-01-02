@@ -55,36 +55,54 @@ pub async fn ask(method: &str, url: &str, token: Option<&str>) -> Option<(u16, R
 
 /// The room the page's address names, if it names one.
 pub fn linked_room() -> Option<String> {
+    linked("room=")
+}
+
+/// The ghost the page's address names, if it names one.
+pub fn linked_ghost() -> Option<String> {
+    linked("ghost=")
+}
+
+fn linked(name: &str) -> Option<String> {
     let location = get(&global(), "location")?;
     let search = get(&location, "search")?.as_string()?;
     search
         .trim_start_matches('?')
         .split('&')
-        .find_map(|pair| pair.strip_prefix("room="))
+        .find_map(|pair| pair.strip_prefix(name))
         .filter(|id| !id.is_empty())
         .map(str::to_string)
 }
 
 /// The address that leads to a room.
 pub fn link_to(id: &str) -> String {
+    address("room", id)
+}
+
+/// The address that leads to the ghost made in a room.
+pub fn ghost_link(id: &str) -> String {
+    address("ghost", id)
+}
+
+fn address(name: &str, id: &str) -> String {
     let read = |name: &str| {
         let location = get(&global(), "location")?;
         get(&location, name)?.as_string()
     };
     let (origin, path) = (read("origin"), read("pathname"));
     format!(
-        "{}{}?room={id}",
+        "{}{}?{name}={id}",
         origin.unwrap_or_default(),
         path.unwrap_or_default()
     )
 }
 
-/// Puts the room in the address bar, or takes it out, without loading the page
+/// Puts the room in the address bar, or takes out a room or ghost, without loading the page
 /// again. A reload then comes back to the same place.
 pub fn show_in_address(id: Option<&str>) {
     let address = match id {
         Some(id) => Some(format!("?room={id}")),
-        None if linked_room().is_some() => {
+        None if linked_room().is_some() || linked_ghost().is_some() => {
             get(&global(), "location").and_then(|at| get(&at, "pathname")?.as_string())
         }
         None => return,

@@ -9,7 +9,7 @@ use crate::deal::{
     LEVELS, News, Pool, Worker, catacombs, name, new_game, room_board, run_board, run_request,
     world_game,
 };
-use crate::lobby::Lobby;
+use crate::lobby::{Link, Lobby};
 use crate::map::{self, Map};
 use crate::net;
 use crate::run_start::RunStart;
@@ -32,8 +32,9 @@ enum Screen {
     World(String, Option<Box<SavedGame>>),
     /// A run's current board, or `None` where a run is started.
     Run(Option<Box<SavedRun>>),
-    /// A room shared with a friend, or `None` where one is opened.
-    Friends(Option<String>),
+    /// The room or ghost shared with a friend, or `None` where a room is
+    /// opened.
+    Friends(Option<Link>),
 }
 
 /// A run's board that has been asked for.
@@ -59,7 +60,7 @@ impl Pending {
 const ROOMS: &str = "/api/rooms";
 
 /// The seed and difficulty choose the first random board, unless the player
-/// left off somewhere or followed a link to a room. `worker` is the script that
+/// left off somewhere or followed a link to a room or a ghost. `worker` is the script that
 /// generates boards; without one the page generates them itself.
 #[component]
 pub fn App(
@@ -75,6 +76,9 @@ pub fn App(
     /// The room a link led to.
     #[prop(optional_no_strip)]
     room: Option<String>,
+    /// The ghost a link led to.
+    #[prop(optional_no_strip)]
+    ghost: Option<String>,
 ) -> impl IntoView {
     let world = StoredValue::new(catacombs());
     let progress = RwSignal::new(store::progress());
@@ -230,14 +234,15 @@ pub fn App(
     };
 
     // Goes to a room, or to where one is opened.
-    let show_friends = move |id: Option<String>| {
+    let show_friends = move |link: Option<Link>| {
         pool.update(Pool::leave);
         pending.set(None);
         store::save_place("friend");
-        screen.set(Screen::Friends(id));
+        screen.set(Screen::Friends(link));
     };
 
-    let place = match room {
+    let linked = (room.map(Link::Room)).or_else(|| ghost.map(Link::Ghost));
+    let place = match linked {
         Some(_) => "friend".to_string(),
         None => store::place(),
     };
@@ -322,7 +327,7 @@ pub fn App(
     match place.as_str() {
         "" | "map" => {}
         "run" => show_run(store::run()),
-        "friend" => show_friends(room.or_else(store::room)),
+        "friend" => show_friends(linked.or_else(|| store::room().map(Link::Room))),
         id => {
             open(id.to_string());
         }
@@ -456,9 +461,9 @@ pub fn App(
             let play = Play::Run(Box::new(run));
             view! { <PlayTable puzzle play started elapsed_ms run=actions/> }.into_any()
         }
-        Screen::Friends(id) => {
+        Screen::Friends(link) => {
             let on_leave = Callback::new(move |()| show_friends(None));
-            view! { <Lobby api id deal=deal_room dealt=room_dealt on_leave/> }.into_any()
+            view! { <Lobby api link deal=deal_room dealt=room_dealt on_leave/> }.into_any()
         }
     };
 
@@ -513,7 +518,7 @@ pub fn App(
                         aria-pressed=move || together().to_string()
                         on:click=move |_| {
                             if !together() {
-                                show_friends(store::room());
+                                show_friends(store::room().map(Link::Room));
                             }
                         }
                     >

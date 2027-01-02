@@ -131,6 +131,16 @@ pub fn open_room(room: Option<String>) -> (Element, JsValue, impl Sized + use<>)
     (frame, inner, mounted)
 }
 
+/// [`open_room`] for someone who followed a link to a ghost.
+pub fn open_ghost(ghost: String) -> (Element, JsValue, impl Sized + use<>) {
+    let (frame, inner, body) = blank(360);
+    let ghost = Some(ghost);
+    let mounted = leptos::mount::mount_to(body, move || {
+        view! { <App seed=1 difficulty=Difficulty::Easy api=ROOMS ghost/> }
+    });
+    (frame, inner, mounted)
+}
+
 fn mount(width: u32, difficulty: Difficulty, seed: u64) -> (Element, JsValue, impl Sized + use<>) {
     let (frame, inner, body) = blank(width);
     let mounted = leptos::mount::mount_to(body, move || view! { <App seed difficulty/> });

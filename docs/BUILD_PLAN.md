@@ -285,7 +285,7 @@ Vercel documents WebSockets for Node, Bun, and Python, but not for Rust. With fe
 
 **Done when:** the server sends no opponent placements during the race, and two near-simultaneous wins produce one winner.
 
-### [ ] 27. Ghost race
+### [x] 27. Ghost race
 
 **Build:** save a finished attempt as a list of timed progress changes. A friend can race against it later from a link.
 
@@ -451,3 +451,9 @@ Claude Code adds a line for each decision: date, chunk, what, and why.
 | 2027-01-01 | 26 | Either player's tap rematches, in the same room and at the same difficulty, with a seed the server draws. It names the race it saw finish, so two taps start one | One tap, and the link still works |
 | 2027-01-01 | 26 | Races are on random boards only | A Catacombs board may already be known to one player |
 | 2027-01-01 | 26 | A page waiting for a race to start or restart is read every 2 seconds even when hidden, and a finished race is read until the room expires | A player sending the link or reading the result must hear of the countdown; a phone that suspends the tab can still miss it |
+| 2027-01-01 | 27 | A ghost is made by a solo attempt in a room ("Set a time to race later", `mode=solo`): a race with one seat, which the server times and judges. Boards solved outside a room leave none, and neither does a live race | The time is the server's, as in head-to-head, and saved games need no new format |
+| 2027-01-01 | 27 | A ghost is the board's seed and the times at which the count of completed regions changed, at most 500 of them, as format version 1 (`GHOST_VERSION`). It holds no dominoes. Rooms are now `ROOM_VERSION` 5 | That is what a live racer sees of the other, so a ghost shows no more |
+| 2027-01-01 | 27 | It is stored under the room's ID for 30 days from the solving move, written by the same script as that move; the link is `?ghost=<id>`. Reading it does not extend it | The room lasts a day, and the link has to outlive it |
+| 2027-01-01 | 27 | A challenge is a new solo room on the ghost's board. It is sent the whole ghost, and the page replays it against its own clock. The board is named only once the challenge starts | The replay is smooth at the original pace without reading the server for it |
+| 2027-01-01 | 27 | A challenger whose ghost finishes first plays on to their own time, and every solved attempt makes a new link | A time can be sent back |
+| 2027-01-01 | 27 | A ghost can be raced any number of times, by its maker too, so a second try knows the board | Without accounts a limit would be easy to get round |

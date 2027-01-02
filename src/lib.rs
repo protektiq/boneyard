@@ -9,7 +9,7 @@ use std::io::Read;
 use std::time::Duration;
 
 use engine::{
-    Cell, Difficulty, GENERATOR_VERSION, Move, NAME_LENGTH, Ping, Puzzle, Room, RoomError,
+    Cell, Difficulty, GENERATOR_VERSION, Ghost, Move, NAME_LENGTH, Ping, Puzzle, Room, RoomError,
     RoomReply, World, generate, nickname,
 };
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
@@ -17,6 +17,9 @@ use redis::{Client, IntoConnectionInfo, RedisError};
 
 /// How long a room is kept after it is made.
 pub const ROOM_SECONDS: u64 = 24 * 60 * 60;
+
+/// How long a finished attempt can be raced against.
+pub const GHOST_SECONDS: u64 = 30 * 24 * 60 * 60;
 
 /// The most rooms one network address may make in an hour.
 pub const CREATES_PER_HOUR: u64 = 20;
@@ -69,18 +72,44 @@ impl Store {
     /// Replaces a room only if it still reads `old`, so that of two changes
     /// made from the same room only one is kept. The room keeps its expiry.
     pub async fn swap(&self, id: &str, old: &str, new: &str) -> Result<bool, RedisError> {
-        let swapped: u8 = redis::cmd("EVAL")
+        self.swap_and_keep(id, old, new, None).await
+    }
+
+    /// [`Store::swap`], storing the ghost of the room's attempt along with it,
+    /// if there is one, under the room's ID.
+    async fn swap_and_keep(
+        &self,
+        id: &str,
+        old: &str,
+        new: &str,
+        ghost: Option<&Ghost>,
+    ) -> Result<bool, RedisError> {
+        let mut command = redis::cmd("EVAL");
+        command
             .arg(
                 "if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end \
-                 redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL') return 1",
+                 redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL') \
+                 if KEYS[2] then redis.call('SET', KEYS[2], ARGV[3], 'EX', ARGV[4]) end \
+                 return 1",
             )
-            .arg(1)
-            .arg(key(id))
-            .arg(old)
-            .arg(new)
-            .query_async(&mut self.redis.clone())
-            .await?;
+            .arg(if ghost.is_some() { 2 } else { 1 })
+            .arg(key(id));
+        if ghost.is_some() {
+            command.arg(ghost_key(id));
+        }
+        command.arg(old).arg(new);
+        if let Some(ghost) = ghost {
+            command.arg(ghost.to_json()).arg(GHOST_SECONDS);
+        }
+        let swapped: u8 = command.query_async(&mut self.redis.clone()).await?;
         Ok(swapped == 1)
+    }
+
+    async fn get_ghost(&self, id: &str) -> Result<Option<String>, RedisError> {
+        redis::cmd("GET")
+            .arg(ghost_key(id))
+            .query_async(&mut self.redis.clone())
+            .await
     }
 
     /// Counts a room against an address, and returns how many it has made in
@@ -100,6 +129,10 @@ impl Store {
 
 fn key(id: &str) -> String {
     format!("room:{id}")
+}
+
+fn ghost_key(id: &str) -> String {
+    format!("ghost:{id}")
 }
 
 /// The parts of an HTTP request the service reads.
@@ -165,17 +198,20 @@ impl Service {
         &self.store
     }
 
-    /// `GET ?id=&version=` reads. `POST ?action=` creates, joins, updates,
-    /// pings, or asks for a rematch.
+    /// `GET ?id=&version=` reads a room, and `GET ?ghost=` describes a ghost.
+    /// `POST ?action=` creates, joins, updates, pings, asks for a rematch, or
+    /// challenges a ghost.
     pub async fn handle(&self, request: Request<'_>) -> Answer {
         let query = Query(request.query);
         let answer = match (request.method, query.get("action")) {
+            ("GET", _) if query.get("ghost").is_some() => self.card(query).await,
             ("GET", _) => self.read(query, request).await,
             ("POST", Some("create")) => self.create(query, request).await,
             ("POST", Some("join")) => self.join(query, request.now_ms).await,
             ("POST", Some("update")) => self.update(query, request).await,
             ("POST", Some("rematch")) => self.rematch(query, request).await,
             ("POST", Some("ping")) => self.ping(query, request).await,
+            ("POST", Some("challenge")) => self.challenge(query, request).await,
             ("POST", _) => Err(refuse(400, "unknown action")),
             _ => Err(refuse(405, "use GET or POST")),
         };
@@ -212,26 +248,71 @@ impl Service {
         Ok(Answer::new(200, reply))
     }
 
+    async fn load_ghost(&self, id: &str) -> Result<Ghost, Refused> {
+        let Some(text) = self.store.get_ghost(id).await? else {
+            return Err(refuse(404, "there is no such ghost"));
+        };
+        Ghost::from_json(&text).map_err(|error| {
+            eprintln!("stored ghost: {error}");
+            refuse(500, "the ghost cannot be read")
+        })
+    }
+
+    /// Who left a ghost and how long they took, but not on which board.
+    async fn card(&self, query: Query<'_>) -> Result<Answer, Refused> {
+        let ghost = self.load_ghost(query.hex("ghost")?).await?;
+        let reply = RoomReply {
+            ghost: Some(ghost.card()),
+            ..RoomReply::default()
+        };
+        Ok(Answer::new(200, reply))
+    }
+
     /// On `board`, a world board's ID, or on a random board from `seed`,
-    /// `difficulty`, and `generator_version`. `mode=race` makes a race, which
-    /// is on a random board.
+    /// `difficulty`, and `generator_version`. `mode=race` makes a race, and
+    /// `mode=solo` an attempt to leave a ghost, both on a random board.
     async fn create(&self, query: Query<'_>, request: Request<'_>) -> Result<Answer, Refused> {
-        let race = match query.get("mode") {
-            None | Some("coop") => false,
-            Some("race") => true,
-            Some(_) => return Err(refuse(400, "mode is coop or race")),
+        let mode = match query.get("mode") {
+            None | Some("coop") => Mode::Coop,
+            Some("race") => Mode::Race,
+            Some("solo") => Mode::Solo(None, request.now_ms),
+            Some(_) => return Err(refuse(400, "mode is coop, race, or solo")),
         };
         let wanted = Wanted::read(query)?;
-        if race && matches!(wanted, Wanted::World(..)) {
+        if !matches!(mode, Mode::Coop) && matches!(wanted, Wanted::World(..)) {
             return Err(refuse(400, "a race is on a random board"));
         }
+        self.open(wanted, mode, query.name()?, request).await
+    }
+
+    /// A room to race a ghost in, on the ghost's board.
+    async fn challenge(&self, query: Query<'_>, request: Request<'_>) -> Result<Answer, Refused> {
+        let id = query.hex("ghost")?;
         let name = query.name()?;
+        let ghost = self.load_ghost(id).await?;
+        let wanted = Wanted::Random {
+            seed: ghost.seed,
+            difficulty: ghost.difficulty,
+            version: ghost.generator_version,
+        };
+        let mode = Mode::Solo(Some(ghost), request.now_ms);
+        self.open(wanted, mode, name, request).await
+    }
+
+    /// Makes and stores a room, with its creator in the first seat.
+    async fn open(
+        &self,
+        wanted: Wanted,
+        mode: Mode,
+        name: String,
+        request: Request<'_>,
+    ) -> Result<Answer, Refused> {
         // Counted before the board is built, which is the costly part.
         if self.store.count_create(request.address).await? > CREATES_PER_HOUR {
             return Err(refuse(429, "too many new rooms; try again later"));
         }
         let (id, token) = (secret()?, secret()?);
-        let room = wanted.room(token.clone(), &name, race)?;
+        let room = wanted.room(token.clone(), &name, mode)?;
         if !self.store.insert(&id, &room.to_json()).await? {
             return Err(refuse(500, "could not make a room; try again"));
         }
@@ -324,7 +405,13 @@ impl Service {
             let seat = request.token.and_then(|token| room.seat_of(token));
             let before = room.version();
             make(&mut room).map_err(|error| refusal(error, &room, seat, request.now_ms))?;
-            if room.version() == before || self.store.swap(id, &old, &room.to_json()).await? {
+            // A solved attempt takes no more changes, so this keeps its ghost
+            // once.
+            if room.version() == before
+                || (self.store)
+                    .swap_and_keep(id, &old, &room.to_json(), room.ghost().as_ref())
+                    .await?
+            {
                 let reply = RoomReply {
                     room: Some(room.view(seat, request.now_ms)),
                     ..RoomReply::default()
@@ -334,6 +421,14 @@ impl Service {
         }
         Err(refuse(409, "the room is busy; try again"))
     }
+}
+
+/// How the players of a new room play.
+enum Mode {
+    Coop,
+    Race,
+    /// Alone from a time in milliseconds, against a ghost if one is given.
+    Solo(Option<Ghost>, u64),
 }
 
 /// The board a new room is asked for.
@@ -378,7 +473,7 @@ impl Wanted {
     }
 
     /// Builds the board, and a room on it.
-    fn room(self, token: String, name: &str, race: bool) -> Result<Room, Refused> {
+    fn room(self, token: String, name: &str, mode: Mode) -> Result<Room, Refused> {
         let room = match self {
             Wanted::World(world, id) => {
                 let entry = world.board(&id).ok_or_else(|| refuse(400, "no board"))?;
@@ -395,10 +490,10 @@ impl Wanted {
             } => {
                 let puzzle: Puzzle =
                     generate(seed, difficulty, version).map_err(|error| refuse(400, error))?;
-                if race {
-                    Room::race(puzzle, token, name)
-                } else {
-                    Room::new(puzzle, token, name)
+                match mode {
+                    Mode::Coop => Room::new(puzzle, token, name),
+                    Mode::Race => Room::race(puzzle, token, name),
+                    Mode::Solo(ghost, now) => Room::solo(puzzle, token, name, ghost, now),
                 }
             }
         };
@@ -418,6 +513,7 @@ fn refusal(error: RoomError, room: &Room, seat: Option<usize>, now: u64) -> Refu
         | RoomError::Running
         | RoomError::NotRace
         | RoomError::NoPings
+        | RoomError::OtherBoard
         | RoomError::Move(_) => 422,
     };
     let mut answer = refuse(status, error);
@@ -471,9 +567,14 @@ impl<'a> Query<'a> {
 
     /// A room ID, checked so that nothing else reaches the store as a key.
     fn id(self) -> Result<&'a str, Refused> {
-        self.get("id")
+        self.hex("id")
+    }
+
+    /// A room's ID, or a ghost's, which is the ID of the room it was made in.
+    fn hex(self, name: &str) -> Result<&'a str, Refused> {
+        self.get(name)
             .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .ok_or_else(|| refuse(400, "a room ID is needed"))
+            .ok_or_else(|| refuse(400, format!("{name} is not an ID")))
     }
 
     /// A nickname, sent as the hexadecimal of its UTF-8 bytes.

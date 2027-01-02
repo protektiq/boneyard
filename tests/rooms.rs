@@ -731,3 +731,102 @@ async fn a_race_is_on_a_random_board() {
         assert_eq!(post(&service, query, None).await.status, 400, "{query}");
     }
 }
+
+const MONTH: u64 = 30 * 24 * 60 * 60;
+
+/// A solo attempt that has been solved, `ms` after its start: the room's ID
+/// and the player's token.
+async fn attempt(service: &Service, ms: u64) -> (String, String) {
+    let made = post(service, &format!("{}&mode=solo", create_query()), None).await;
+    assert_eq!(made.status, 201, "{made:?}");
+    let race = made.reply.room.unwrap().race.unwrap();
+    assert!(race.alone);
+    assert_eq!(race.starts_in_ms, Some(COUNTDOWN_MS));
+    let (id, ann) = (made.reply.id.unwrap(), made.reply.token.unwrap());
+    solve(service, &id, &ann, ms).await;
+    (id, ann)
+}
+
+/// Solves the board of `create_query`, the last move `ms` after the start.
+async fn solve(service: &Service, id: &str, token: &str, ms: u64) {
+    let puzzle = generate(7, Difficulty::Easy, GENERATOR_VERSION).unwrap();
+    let moves: Vec<String> = solving_updates(&puzzle).into_iter().map(|u| u.1).collect();
+    let (last, before) = moves.split_last().unwrap();
+    let version = run_moves(service, id, token, 1, before).await;
+    assert_eq!(get(service, &format!("ghost={id}")).await.status, 404);
+    let query = format!("action=update&id={id}&version={version}&{last}");
+    let won = at(service, "POST", &query, token, START + ms).await;
+    assert_eq!(won.status, 200, "{won:?}");
+}
+
+#[tokio::test]
+async fn a_finished_attempt_is_kept_for_thirty_days() {
+    let redis = Redis::start().await;
+    let service = redis.service().await;
+    let (id, _) = attempt(&service, 42_000).await;
+    let mut look = redis.look().await;
+    let left: u64 = redis::cmd("TTL")
+        .arg(format!("ghost:{id}"))
+        .query_async(&mut look)
+        .await
+        .unwrap();
+    assert!((MONTH - 10..=MONTH).contains(&left), "{left}");
+
+    // The link outlives the room, which lasts a day.
+    let _: () = redis::cmd("DEL")
+        .arg(format!("room:{id}"))
+        .query_async(&mut look)
+        .await
+        .unwrap();
+    let read = get(&service, &format!("ghost={id}")).await;
+    assert_eq!(read.status, 200, "{read:?}");
+    let card = read.reply.ghost.unwrap();
+    assert_eq!((card.name.as_str(), card.ms), ("Ann", 42_000));
+    assert!(read.reply.room.is_none(), "the board is not named");
+
+    let query = format!("action=challenge&ghost={id}&name=426f");
+    let made = post(&service, &query, None).await;
+    assert_eq!(made.status, 201, "{made:?}");
+    assert_eq!(made.reply.seat, Some(0));
+    let room = made.reply.room.unwrap();
+    assert_eq!(room.seed, Some(7));
+    let race = room.race.unwrap();
+    let ghost = race.ghost.unwrap();
+    assert_eq!((ghost.name.as_str(), ghost.ms()), ("Ann", 42_000));
+    assert_eq!(race.starts_in_ms, Some(COUNTDOWN_MS));
+
+    // The challenger's own time can be sent back.
+    let (theirs, bo) = (made.reply.id.unwrap(), made.reply.token.unwrap());
+    solve(&service, &theirs, &bo, 7_000).await;
+    let back = get(&service, &format!("ghost={theirs}")).await;
+    assert_eq!(back.reply.ghost.unwrap().ms, 7_000);
+}
+
+#[tokio::test]
+async fn only_a_solo_attempt_leaves_a_ghost() {
+    let redis = Redis::start().await;
+    let service = redis.service().await;
+    let (id, [ann, _]) = racers(&service).await;
+    let puzzle = generate(7, Difficulty::Easy, GENERATOR_VERSION).unwrap();
+    let moves: Vec<String> = solving_updates(&puzzle).into_iter().map(|u| u.1).collect();
+    run_moves(&service, &id, &ann, 2, &moves).await;
+    assert_eq!(get(&service, &format!("ghost={id}")).await.status, 404);
+
+    let (solo, _) = attempt(&service, 1).await;
+    let full = post(&service, &format!("action=join&id={solo}&name=426f"), None).await;
+    assert_eq!(full.status, 409);
+    for (query, status) in [
+        ("action=challenge&ghost=nonsense&name=426f".to_string(), 400),
+        (
+            format!("action=challenge&ghost={}&name=426f", "0".repeat(32)),
+            404,
+        ),
+        (format!("action=challenge&ghost={solo}"), 400),
+        (
+            "action=create&mode=solo&board=catacombs-1&name=416e6e".to_string(),
+            400,
+        ),
+    ] {
+        assert_eq!(post(&service, &query, None).await.status, status, "{query}");
+    }
+}
