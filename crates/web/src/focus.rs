@@ -1,7 +1,6 @@
 //! Keeping a keyboard player's place. A pressed button that leaves the page
 //! takes focus with it, and Tab would then start again from the top.
 
-use leptos::prelude::*;
 use leptos::wasm_bindgen::{JsCast, JsValue};
 use leptos::web_sys::HtmlElement;
 use leptos::web_sys::js_sys::{Function, Object, Reflect};

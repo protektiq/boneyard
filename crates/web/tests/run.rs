@@ -353,6 +353,10 @@ async fn a_held_power_relaxes_or_reveals_a_rule_on_the_board() {
         click(&document, &held).await;
         assert!(!all(&document, ".target").is_empty());
         fits_a_phone(&document);
+        for target in all(&document, ".target") {
+            let height = common::number(&common::rect(&target), "height");
+            assert!(height >= 44.0, "big enough to tap: {height}");
+        }
         click(&document, ".target").await;
         assert!(all(&document, ".target").is_empty());
         assert!(all(&document, &held).is_empty(), "{power:?} was not spent");

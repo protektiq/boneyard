@@ -981,9 +981,16 @@ pub fn PlayTable(
                 })
         }}
         <p class="help">
-            "Drag a domino onto the board. Click it to turn it clockwise. "
-            "Keyboard: Tab to a domino, Enter to turn it, arrow keys to place or move it, "
-            "Delete to send it back."
+            "Drag a domino onto the board. "
+            // The stylesheet shows the words that fit the pointer.
+            <span class="by-mouse">
+                "Click it to turn it clockwise. "
+                "Keyboard: Tab to a domino, Enter to turn it, arrow keys to place or move it, "
+                "Delete to send it back."
+            </span>
+            <span class="by-touch">
+                "Tap it to turn it clockwise. Drag it off the board to send it back."
+            </span>
             {shared.is_none_or(Shared::together).then_some(" Hint explains the next step.")}
             {run
                 .is_some()

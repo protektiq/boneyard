@@ -706,3 +706,35 @@ async fn leaving_a_board_right_after_a_move_is_harmless() {
     assert_eq!(all(&inner, ".map").len(), 1);
     frame.remove();
 }
+
+#[wasm_bindgen_test]
+async fn a_phone_held_sideways_shows_the_board_beside_the_tray() {
+    for seed in [1, 2, 3] {
+        let (frame, document, _mounted) = open(844, Difficulty::Hard, seed);
+        frame
+            .set_attribute("style", "width:844px;height:390px;border:0")
+            .expect("style");
+        sleep(50).await;
+        let sheet = rect(&all(&document, ".sheet")[0]);
+        let tray = rect(&all(&document, ".tray")[0]);
+        assert!(number(&tray, "left") >= number(&sheet, "right"), "beside");
+        // Both are on the screen at once, so a domino can be carried across.
+        let top = number(&sheet, "top").min(number(&tray, "top"));
+        let bottom = number(&sheet, "bottom").max(number(&tray, "bottom"));
+        assert!(bottom - top <= 390.0, "seed {seed}: {} px", bottom - top);
+        frame.remove();
+    }
+}
+
+#[wasm_bindgen_test]
+async fn the_modes_share_one_row_on_a_phone() {
+    let (frame, document, _mounted) = open(360, Difficulty::Easy, 1);
+    sleep(50).await;
+    let tops: Vec<f64> = all(&document, ".modes > button")
+        .iter()
+        .take(3)
+        .map(|button| number(&rect(button), "top"))
+        .collect();
+    assert_eq!(tops, vec![tops[0]; 3]);
+    frame.remove();
+}

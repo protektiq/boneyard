@@ -109,6 +109,8 @@ h1 {
 }
 
 button {
+  /* A quick second tap presses again rather than zooming the page. */
+  touch-action: manipulation;
   min-height: 44px;
   padding: 0 18px;
   border: 2px solid var(--ink);
@@ -814,6 +816,7 @@ button[aria-disabled="true"] {
 
 input,
 select {
+  max-width: 100%;
   min-height: 44px;
   padding: 0 8px;
   border: 2px solid var(--ink);
@@ -1038,7 +1041,7 @@ select {
   left: calc(var(--cell) * var(--x));
   top: calc(var(--cell) * var(--y));
   width: 44px;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0;
   transform: translate(-50%, -50%);
   border: 3px dashed var(--ink);
@@ -1056,4 +1059,71 @@ select {
 
 .locked .domino .lock {
   display: inline;
+}
+
+.by-touch {
+  display: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .by-mouse {
+    display: none;
+  }
+
+  .by-touch {
+    display: inline;
+  }
+}
+
+/* A narrow phone: tighter buttons, so the board starts higher up. */
+@media (max-width: 599px) {
+  button {
+    padding: 0 10px;
+  }
+
+  .modes {
+    gap: 8px;
+  }
+
+  /* The sizes have a row to themselves, and the modes another. */
+  .levels {
+    flex-basis: 100%;
+  }
+}
+
+/* A phone held sideways: the tray sits beside the board, and the board is
+   sized to the screen's height, so a domino can be carried from one to the
+   other without scrolling. */
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 560px) {
+  header {
+    padding-bottom: 4px;
+  }
+
+  h1 {
+    font-size: 32px;
+  }
+
+  .lede,
+  .ornament {
+    display: none;
+  }
+
+  .table {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+  }
+
+  .sheet {
+    padding: 20px;
+  }
+
+  .board {
+    --cell: min(72px, calc(100cqw / var(--cols)), calc((100svh - 64px) / var(--rows)));
+  }
+
+  .tray li {
+    --long: 56px;
+    width: 62px;
+    height: 62px;
+  }
 }
